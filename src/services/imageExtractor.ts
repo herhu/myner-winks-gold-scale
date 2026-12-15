@@ -160,7 +160,7 @@ export function parseOcrProductText(rawText: string): {
   };
 
   // Price tokens: supports decimal prices (€3.49, 12,90 EUR) AND currency-tagged integers with spaces (569 Ft, 18 436 Ft, or OCR misreads Et/Fl/Pt)
-  const priceTokenRe = /(?:[€$£]\s*\d+(?:[.,]\d{2})?|\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{2})?\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£])|\d+[.,]\d{2}\s*(?:[€$£]|EUR|USD|HUF|Ft)?)/i;
+  const priceTokenRe = /(?:[€$£]\s*(?:\d+[.,]\d{2}|\d{2,})|\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{2})?\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£])|\d+[.,]\d{2}\s*(?:[€$£]|EUR|USD|HUF|Ft)?)/i;
   const bareAmountRe = /\d{1,3}(?:[\s.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/;
   const qtyUnitPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:l|I|kg|g|ml|db|pcs|st)?\s*[xX×]\s*(\d+(?:[\s.,]\d{3})*(?:[.,]\d{1,2})?(?:\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£]))?|[€$£]\s*\d+(?:[.,]\d{1,2})?)/i;
   const totalLabelRe = /\b(total|summe|importe|amount|due|pagar|osszeg|0sszeg|vegosszeg|fizetendo|grand\s*total)\b/i;
@@ -303,8 +303,8 @@ export async function analyzeProductPicture(
     const parsed = parseOcrProductText(rawText);
 
     const hasMeaningfulContent =
-      Boolean(parsed.totalPrice || parsed.unitPrice) ||
-      (confidence >= 35 && Boolean(parsed.name && parsed.name.length >= 4));
+      confidence >= 40 &&
+      (Boolean(parsed.totalPrice || parsed.unitPrice) || Boolean(parsed.name && parsed.name.length >= 4));
 
     if (hasMeaningfulContent && (parsed.name || parsed.totalPrice || parsed.storeName)) {
       return {
