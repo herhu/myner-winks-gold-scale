@@ -30,6 +30,10 @@ export interface HomeProduct {
   missKissPrompt: string;
   /** Optional captured photo data URL when scanned with the live camera. */
   photoDataUrl?: string;
+  /** Optional receipt/purchase metadata extracted via OCR. */
+  storeName?: string;
+  unitPrice?: string;
+  totalPrice?: string;
 }
 
 export const SENTIMENT_TAGS: readonly SentimentTag[] = [
@@ -141,6 +145,9 @@ export function createCustomScannedProduct(params: {
   barcode?: string;
   tier?: WeightTier;
   photoDataUrl?: string;
+  storeName?: string;
+  unitPrice?: string;
+  totalPrice?: string;
 }): HomeProduct {
   const tier = params.tier ?? 'moderate';
   const winksClue =
@@ -153,7 +160,7 @@ export function createCustomScannedProduct(params: {
   return {
     id: `custom-${params.barcode || Date.now()}`,
     name: params.name.trim() || 'My Home Product',
-    brand: params.brand?.trim() || 'Scanned at Home',
+    brand: params.brand?.trim() || params.storeName?.trim() || 'Scanned at Home',
     sizeLabel: params.sizeLabel?.trim() || 'Real scan',
     barcode: params.barcode || 'LIVE PHOTO',
     tier,
@@ -163,6 +170,9 @@ export function createCustomScannedProduct(params: {
     winksClue,
     missKissPrompt: 'Fresh off your camera! Give me your honest 2-tap take on it.',
     photoDataUrl: params.photoDataUrl,
+    storeName: params.storeName?.trim() || undefined,
+    unitPrice: params.unitPrice?.trim() || undefined,
+    totalPrice: params.totalPrice?.trim() || undefined,
   };
 }
 

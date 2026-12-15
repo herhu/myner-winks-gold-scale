@@ -15,7 +15,8 @@
     "@zxing/library": "^0.23.0",
     "matter-js": "^0.20.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/matter-js": "^0.19.7",

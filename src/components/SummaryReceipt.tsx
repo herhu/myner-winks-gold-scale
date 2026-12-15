@@ -56,6 +56,20 @@ export function SummaryReceipt({
             <span>Product</span>
             <strong>{roundState.product.name}</strong>
           </div>
+          {(roundState.product.storeName || roundState.product.unitPrice || roundState.product.totalPrice) && (
+            <div className="receipt-row">
+              <span>Purchase Info</span>
+              <strong>
+                {[
+                  roundState.product.storeName,
+                  roundState.product.unitPrice ? `Unit ${roundState.product.unitPrice}` : null,
+                  roundState.product.totalPrice ? `Total ${roundState.product.totalPrice}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </strong>
+            </div>
+          )}
           <div className="receipt-row">
             <span>Your Honest Rating</span>
             <strong>
