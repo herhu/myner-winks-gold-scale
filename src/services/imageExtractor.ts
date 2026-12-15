@@ -25,11 +25,11 @@ export function warmOcrWorker(): void {
 }
 
 /**
- * Downscales to ~640px max dimension and applies crisp grayscale contrast
- * so OCR runs ~4x faster on long receipts and labels.
+ * Downscales to ~1200px max dimension and applies crisp grayscale contrast
+ * so thermal receipts and small labels remain sharp for Tesseract OCR.
  */
 function createFastOcrCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
-  const maxDim = 640;
+  const maxDim = 1200;
   const scale = Math.min(1, maxDim / Math.max(sourceCanvas.width, sourceCanvas.height));
   const w = Math.max(1, Math.round(sourceCanvas.width * scale));
   const h = Math.max(1, Math.round(sourceCanvas.height * scale));
@@ -45,7 +45,7 @@ function createFastOcrCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
     const gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-    const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
+    const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.25 + 128));
     d[i] = boosted;
     d[i + 1] = boosted;
     d[i + 2] = boosted;
@@ -88,53 +88,139 @@ export function parseOcrProductText(rawText: string): {
   unitPrice?: string;
   totalPrice?: string;
 } {
+  const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => l.replace(/[^a-zA-Z0-9À-ÿ€$£&'.,\-/% ]/g, ' ').replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length >= 3 && /[a-zA-ZÀ-ÿ]{2,}/.test(l));
+    .map((l) => l.replace(/[^a-zA-Z0-9À-ÿ€$£&'.,\-/#% ]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length >= 2 && /[a-zA-Z0-9À-ÿ]/.test(l));
 
   if (lines.length === 0) return {};
 
   const sizeMatch = rawText.match(/(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l|oz|lb)\b)/i);
-  const sizeLabel = sizeMatch ? sizeMatch[1].replace(/\s+/g, '') : undefined;
+  const sizeLabel = sizeMatch ? sizeMatch[1].replace(/\s+/g, '').replace(',', '.') : undefined;
   const tier = sizeLabel ? inferTierFromQuantity(sizeLabel) : undefined;
 
-  const storeSkipRe = /\b(receipt|invoice|ticket|fecha|date|time|tel|vat|iva|nif|cif|total|subtotal|cash|card|visa)\b/i;
-  const storeCandidate = lines.slice(0, 4).find((l) => !storeSkipRe.test(l) && !/^\d+$/.test(l));
+  const buyerStartRe = /\b(vevo|buyer|customer|client|bill\s*to|szamlazasi)\b/i;
+  const companyEntityRe = /\b(gmbh|co\.?\s*kg|&\s*co|&\s*ld|kft|zrt|nyrt|ltd|llc|inc|s\.?r\.?l\.?|eckstein|union\s*tank|nion\s*tank)\b/i;
+  const metaSkipRe = /\b(receipt|invoice|ticket|fecha|date|time|tel|vat|iva|nif|cif|adoszam|bizonylat|nem\s*adougyi|uzemanyag|ertekesitesi|cikkszam|megnevezes|ertek|afa|penztaros|ellenorzo|nav\b|kartya|rendszam|eng\.?\s*kod|kutoszlop|vasarlas|atvetelere|szamla|utolag|kerjuk|total|subtotal|osszeg|0sszeg|vegosszeg|fizetendo|cash|card|visa|mastercard)\b/i;
+  const addressRe = /\b(utca|u\.|ut\b|ter\b|street|str\.|avenue|ave|road|rd|blvd|budapest|kleinostheim)\b|^\d{4,5}\s+[A-ZÀ-Ÿ]/i;
+  const knownStoreRe = /\b(orlen|mol\b|shell|omv|lukoil|aldi|lidl|tesco|spar|auchan|penny|rossmann|dm\b|ikea|carrefour|mercadona|walmart|target|costco|kft\.?|zrt\.?|bt\.?|s\.?r\.?l\.?|ltd\.?|inc\.?)\b/i;
 
-  const priceTokenRe = /(?:[€$£]\s*\d+[.,]\d{2}|\d+[.,]\d{2}\s*(?:[€$£]|EUR|USD|HUF|Ft)?)/i;
+  // Store name: inspect top header before any buyer ("VEVŐ:") section
+  const buyerIdx = lines.findIndex((l) => buyerStartRe.test(fold(l)));
+  const headerLines = buyerIdx > 0 ? lines.slice(0, buyerIdx) : lines.slice(0, 6);
+  const cleanHeader = headerLines.filter((l) => {
+    const f = fold(l);
+    return /[a-zA-Z]{3,}/.test(f) && !metaSkipRe.test(f) && !addressRe.test(f) && !/^\d[\d\s\-/]+$/.test(f);
+  });
+  const storeCandidate =
+    cleanHeader.find((l) => knownStoreRe.test(fold(l))) ??
+    cleanHeader[0];
+
+  // Track which lines belong to the buyer block (usually 2-4 lines after "VEVŐ:")
+  const isBuyerLine = (idx: number): boolean => {
+    if (buyerIdx < 0) return false;
+    return idx >= buyerIdx && idx <= buyerIdx + 4;
+  };
+
+  // Price tokens: supports decimal prices (€3.49, 12,90 EUR) AND currency-tagged integers with spaces (569 Ft, 18 436 Ft, or OCR misreads Et/Fl/Pt)
+  const priceTokenRe = /(?:[€$£]\s*\d+(?:[.,]\d{2})?|\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{2})?\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£])|\d+[.,]\d{2}\s*(?:[€$£]|EUR|USD|HUF|Ft)?)/i;
+  const bareAmountRe = /\d{1,3}(?:[\s.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/;
+  const qtyUnitPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:l|I|kg|g|ml|db|pcs|st)?\s*[xX×]\s*(\d+(?:[\s.,]\d{3})*(?:[.,]\d{1,2})?(?:\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£]))?|[€$£]\s*\d+(?:[.,]\d{1,2})?)/i;
+  const totalLabelRe = /\b(total|summe|importe|amount|due|pagar|osszeg|0sszeg|vegosszeg|fizetendo|grand\s*total)\b/i;
+
+  const normCurrency = (p: string) => p.replace(/\s+/g, ' ').replace(/\b(?:Et|Fl|Pt)\b/i, 'Ft').trim();
+
   let totalPrice: string | undefined;
   let unitPrice: string | undefined;
   let boughtItemFromLine: string | undefined;
 
-  for (const line of lines) {
+  const cleanItemName = (s: string) =>
+    s
+      .replace(/#[A-Z0-9]+#/gi, ' ')
+      .replace(/\b[A-Z]\d{2}\b/g, ' ')
+      .replace(priceTokenRe, ' ')
+      .replace(/\b\d{1,3}(?:[\s.,]\d{3})+\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const normalizeProductName = (s: string | undefined): string | undefined => {
+    if (!s) return undefined;
+    const f = fold(s);
+    if (/\b(efecta\s*95|evo\s*95|euro\s*95|95\s*e10|benzin|unleaded|petrol)\b/i.test(f)) {
+      return `Gasoline (${s.trim()})`;
+    }
+    if (/\b(efecta\s*diesel|evo\s*diesel|gazolaj|diesel)\b/i.test(f)) {
+      return `Diesel (${s.trim()})`;
+    }
+    return s;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const f = fold(line);
+    if (isBuyerLine(i) || addressRe.test(f)) continue;
+
+    if (totalLabelRe.test(f)) {
+      const afterTotal = line.replace(totalLabelRe, '');
+      const pm = afterTotal.match(priceTokenRe) ?? afterTotal.match(bareAmountRe);
+      if (pm) {
+        const val = normCurrency(pm[0]);
+        totalPrice = /^\d[\d\s.,]*$/.test(val) && !/[.,]\d{2}$/.test(val) ? `${val} Ft` : val;
+      }
+      continue;
+    }
+
+    const qm = line.match(qtyUnitPriceRe);
+    if (qm) {
+      if (!unitPrice) {
+        const val = normCurrency(qm[2]);
+        unitPrice = /^\d[\d\s.,]*$/.test(val) && !/[.,]\d{2}$/.test(val) ? `${val} Ft` : val;
+      }
+      const inlineItem = cleanItemName(line.replace(qm[0], '').replace(/^\d+\s+/, ''));
+      if (inlineItem.length >= 3 && /[a-zA-ZÀ-ÿ]{2,}/.test(inlineItem) && !companyEntityRe.test(fold(inlineItem))) {
+        boughtItemFromLine = inlineItem.slice(0, 36);
+      } else if (i + 1 < lines.length && !metaSkipRe.test(fold(lines[i + 1])) && !companyEntityRe.test(fold(lines[i + 1]))) {
+        const nextItem = cleanItemName(lines[i + 1]);
+        if (nextItem.length >= 3 && /[a-zA-ZÀ-ÿ]{2,}/.test(nextItem)) {
+          boughtItemFromLine = nextItem.slice(0, 36);
+        }
+      }
+      continue;
+    }
+
     const pm = line.match(priceTokenRe);
     if (!pm) continue;
-    if (/\b(total|summe|importe|amount|due|pagar)\b/i.test(line)) {
-      totalPrice = pm[0].trim();
-    } else if (!unitPrice && !/\b(tax|iva|vat|change|cambio|subtotal)\b/i.test(line)) {
-      unitPrice = pm[0].trim();
-      const cleanedItem = line
-        .replace(pm[0], '')
-        .replace(/\b\d+\s*[xX×]\b/, '')
-        .trim();
-      if (cleanedItem.length >= 3 && /[a-zA-ZÀ-ÿ]{2,}/.test(cleanedItem)) {
+    if (!unitPrice && !metaSkipRe.test(f) && !/\b(tax|iva|vat|change|cambio|subtotal)\b/i.test(f)) {
+      unitPrice = normCurrency(pm[0]);
+      const cleanedItem = cleanItemName(line.replace(/\b\d+\s*[xX×]\b/, ''));
+      if (cleanedItem.length >= 3 && /[a-zA-ZÀ-ÿ]{2,}/.test(cleanedItem) && !companyEntityRe.test(fold(cleanedItem))) {
         boughtItemFromLine = cleanedItem.slice(0, 36);
       }
     }
   }
 
   const scored = lines
-    .map((line) => {
-      const alphaCount = (line.match(/[a-zA-ZÀ-ÿ]/g) ?? []).length;
-      const digitCount = (line.match(/\d/g) ?? []).length;
-      const wordCount = line.split(' ').length;
-      const score = alphaCount * 2 - digitCount * 1.5 - (wordCount > 5 ? (wordCount - 5) * 4 : 0);
-      return { line, score };
+    .map((line, idx) => ({ line, idx, f: fold(line) }))
+    .filter(({ idx, f }) => {
+      if (isBuyerLine(idx)) return false;
+      if (storeCandidate && lines[idx] === storeCandidate) return false;
+      if (metaSkipRe.test(f) || addressRe.test(f) || companyEntityRe.test(f)) return false;
+      if (/^\[.*\]$/.test(f)) return false;
+      return /[a-zA-Z]{2,}/.test(f);
     })
+    .map(({ line }) => {
+      const cleaned = cleanItemName(line);
+      const alphaCount = (cleaned.match(/[a-zA-ZÀ-ÿ]/g) ?? []).length;
+      const digitCount = (cleaned.match(/\d/g) ?? []).length;
+      const wordCount = cleaned.split(' ').filter(Boolean).length;
+      const score = alphaCount * 2 - digitCount * 1.5 - (wordCount > 5 ? (wordCount - 5) * 4 : 0);
+      return { line: cleaned, score };
+    })
+    .filter((x) => x.line.length >= 3)
     .sort((a, b) => b.score - a.score);
 
-  const name = boughtItemFromLine ?? scored[0]?.line.slice(0, 36);
+  const name = normalizeProductName(boughtItemFromLine ?? scored[0]?.line.slice(0, 36));
   return {
     name,
     sizeLabel,

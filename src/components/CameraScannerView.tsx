@@ -11,7 +11,10 @@ interface CameraScannerViewProps {
   onCancel: () => void;
 }
 
-function captureFrames(video: HTMLVideoElement): {
+function captureFrames(
+  video: HTMLVideoElement,
+  cropReceipt = false,
+): {
   thumbDataUrl: string | undefined;
   highResCanvas: HTMLCanvasElement | null;
 } {
@@ -19,17 +22,49 @@ function captureFrames(video: HTMLVideoElement): {
   const vh = video.videoHeight;
   if (!vw || !vh) return { thumbDataUrl: undefined, highResCanvas: null };
 
-  // Full-res frame for barcode + OCR extraction
+  // Account for CSS object-fit: cover so crop matches what user sees in the viewport
+  const cw = video.clientWidth || vw;
+  const ch = video.clientHeight || vh;
+  const videoAR = vw / vh;
+  const boxAR = cw / ch;
+  let visX = 0;
+  let visY = 0;
+  let visW = vw;
+  let visH = vh;
+  if (videoAR > boxAR) {
+    visW = Math.round(vh * boxAR);
+    visX = Math.round((vw - visW) / 2);
+  } else if (videoAR < boxAR) {
+    visH = Math.round(vw / boxAR);
+    visY = Math.round((vh - visH) / 2);
+  }
+
+  // Crop to centered receipt reticle (inset: 7% 16%) when receipt guide is active
+  const rx = cropReceipt ? visX + Math.round(visW * 0.14) : visX;
+  const ry = cropReceipt ? visY + Math.round(visH * 0.06) : visY;
+  const rw = cropReceipt ? Math.round(visW * 0.72) : visW;
+  const rh = cropReceipt ? Math.round(visH * 0.88) : visH;
+
+  // Upscale 720p webcam crops to >= 1200px height for sharper Tesseract OCR
+  const minH = 1200;
+  const upScale = rh < minH ? minH / rh : 1;
+  const outW = Math.round(rw * upScale);
+  const outH = Math.round(rh * upScale);
+
   const highResCanvas = document.createElement('canvas');
-  highResCanvas.width = vw;
-  highResCanvas.height = vh;
+  highResCanvas.width = outW;
+  highResCanvas.height = outH;
   const hiCtx = highResCanvas.getContext('2d');
-  hiCtx?.drawImage(video, 0, 0, vw, vh);
+  if (hiCtx) {
+    hiCtx.imageSmoothingEnabled = true;
+    hiCtx.imageSmoothingQuality = 'high';
+    hiCtx.drawImage(video, rx, ry, rw, rh, 0, 0, outW, outH);
+  }
 
   // Crisp square thumbnail for Mr. Winks' brass pan
-  const side = Math.min(vw, vh);
-  const sx = (vw - side) / 2;
-  const sy = (vh - side) / 2;
+  const side = Math.min(rw, rh);
+  const sx = rx + (rw - side) / 2;
+  const sy = ry + (rh - side) / 2;
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = 240;
   thumbCanvas.height = 240;
@@ -94,6 +129,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   const [cameraState, setCameraState] = useState<'starting' | 'ready' | 'error'>('starting');
   const [errorText, setErrorText] = useState<string>('');
   const [autoScan, setAutoScan] = useState<boolean>(true);
+  const [receiptGuide, setReceiptGuide] = useState<boolean>(true);
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
@@ -234,8 +270,8 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
           },
           audio: false,
         });
@@ -303,7 +339,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       if (!video || video.readyState < 2 || lookingUpRef.current) return;
       lookingUpRef.current = true;
       soundEngine.playScanBeep();
-      const { thumbDataUrl, highResCanvas } = captureFrames(video);
+      const { thumbDataUrl, highResCanvas } = captureFrames(video, receiptGuide);
       stopCamera();
 
       const nextPartNum = capturedParts.length + 1;
@@ -324,7 +360,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
       void runPictureAnalysis(highResCanvas, 'My Home Item', nextPartNum);
     },
-    [stopCamera, runPictureAnalysis, capturedParts.length],
+    [stopCamera, runPictureAnalysis, capturedParts.length, receiptGuide],
   );
 
   // Hands-free steady-hold auto-scan runs alongside live barcode decoding by default!
@@ -467,29 +503,42 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
           ← Back
         </button>
         <span className="camera-top-title">Live Scanner</span>
-        <button
-          type="button"
-          className="camera-mode-pill"
-          onClick={() => {
-            soundEngine.playWoodTap();
-            setAutoScan((prev) => {
-              const next = !prev;
-              setStatusMessage(
-                next
-                  ? 'Hold barcode, product, or receipt steady in frame — auto-scans in 1.4s!'
-                  : 'Manual mode: auto-detects barcodes or tap Snap & Read Picture.',
-              );
-              return next;
-            });
-          }}
-        >
-          {autoScan ? '✨ Auto-Scan ON' : '📊 Barcode Only'}
-        </button>
+        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="camera-mode-pill"
+            onClick={() => {
+              soundEngine.playWoodTap();
+              setReceiptGuide((prev) => !prev);
+            }}
+            title="Toggle centered receipt framing guide"
+          >
+            {receiptGuide ? '🧾 Receipt Frame' : '📦 Wide Frame'}
+          </button>
+          <button
+            type="button"
+            className="camera-mode-pill"
+            onClick={() => {
+              soundEngine.playWoodTap();
+              setAutoScan((prev) => {
+                const next = !prev;
+                setStatusMessage(
+                  next
+                    ? 'Hold barcode, product, or receipt steady in frame — auto-scans in 1.4s!'
+                    : 'Manual mode: auto-detects barcodes or tap Snap & Read Picture.',
+                );
+                return next;
+              });
+            }}
+          >
+            {autoScan ? '✨ Auto-Scan ON' : '📊 Barcode Only'}
+          </button>
+        </div>
       </div>
 
       {!capturedReady ? (
         <>
-          <div className="camera-viewport">
+          <div className={`camera-viewport ${receiptGuide ? 'is-receipt' : ''}`}>
             {cameraState === 'error' ? (
               <div className="camera-fallback">
                 <div style={{ fontSize: 30, marginBottom: 6 }} aria-hidden="true">
@@ -508,9 +557,15 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
               <>
                 <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
                 <div
-                  className={`camera-reticle ${holdProgress > 15 || isAnalyzing ? 'is-locking' : ''}`}
+                  className={`camera-reticle ${receiptGuide ? 'is-receipt' : ''} ${holdProgress > 15 || isAnalyzing ? 'is-locking' : ''}`}
                   aria-hidden="true"
                 >
+                  {receiptGuide && (
+                    <>
+                      <div className="camera-center-line" />
+                      <div className="camera-guide-pill">Center receipt inside frame</div>
+                    </>
+                  )}
                   <div className="camera-laser" />
                   {autoScan && holdProgress > 0 && (
                     <div className="camera-hold-track">
@@ -612,7 +667,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
             />
           </label>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
             <label className="camera-field">
               <span>Where (Store)</span>
               <input

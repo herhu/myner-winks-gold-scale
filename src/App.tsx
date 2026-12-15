@@ -6,7 +6,13 @@ import { ProductScanIntro } from './components/ProductScanIntro';
 import { ReviewerInspector, type DemoStep } from './components/ReviewerInspector';
 import { ScaleGameScreen } from './components/ScaleGameScreen';
 import { SummaryReceipt } from './components/SummaryReceipt';
-import { getProductById, type HomeProduct } from './engine/catalog';
+import { getProductById, getSentimentTagById, type HomeProduct } from './engine/catalog';
+import {
+  loadPersistedState,
+  prependHistoryEntry,
+  savePersistedState,
+  type HistoryEntry,
+} from './engine/history';
 import { generateFreshSeed } from './engine/prng';
 import {
   buildPresetOutcome,
@@ -29,15 +35,21 @@ export function App() {
   const [roundState, setRoundState] = useState<ScaleRoundState>(() =>
     createScaleRound(INITIAL_PRODUCT, 424242, INITIAL_REVIEW),
   );
-  const [walletBalance, setWalletBalance] = useState<number>(34.51);
+  const [persistedInit] = useState(() => loadPersistedState());
+  const [walletBalance, setWalletBalance] = useState<number>(persistedInit.walletBalance);
   const [walletDelta, setWalletDelta] = useState<number | null>(null);
-  const [weeklyActivities, setWeeklyActivities] = useState<number>(2);
-  const [streakWeeks, setStreakWeeks] = useState<number>(1);
+  const [weeklyActivities, setWeeklyActivities] = useState<number>(persistedInit.weeklyActivities);
+  const [streakWeeks, setStreakWeeks] = useState<number>(persistedInit.streakWeeks);
+  const [history, setHistory] = useState<HistoryEntry[]>(persistedInit.history);
   const [streakBonusAwarded, setStreakBonusAwarded] = useState<boolean>(false);
   const [roundCredited, setRoundCredited] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
   const [audioRunning, setAudioRunning] = useState<boolean>(false);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    savePersistedState({ walletBalance, weeklyActivities, streakWeeks, history });
+  }, [walletBalance, weeklyActivities, streakWeeks, history]);
 
   useEffect(() => {
     const detach = soundEngine.attachLifecycle();
@@ -76,6 +88,21 @@ export function App() {
       }
       setWalletBalance((prev) => round2(prev + stateToCredit.totalEarned + bonusAdd));
       setWalletDelta(round2(stateToCredit.totalEarned + bonusAdd));
+      const tag = getSentimentTagById(stateToCredit.review.tagId);
+      setHistory((prev) =>
+        prependHistoryEntry(prev, {
+          id: `${Date.now()}-${stateToCredit.seed}`,
+          at: new Date().toISOString(),
+          productName: stateToCredit.product.name,
+          storeName: stateToCredit.product.storeName,
+          unitPrice: stateToCredit.product.unitPrice,
+          totalPrice: stateToCredit.product.totalPrice,
+          stars: stateToCredit.review.stars,
+          tagLabel: tag.label,
+          earned: round2(stateToCredit.totalEarned + bonusAdd),
+          status: stateToCredit.status,
+        }),
+      );
     },
     [roundCredited, weeklyActivities],
   );
@@ -140,6 +167,8 @@ export function App() {
         walletBalance={walletBalance}
         walletDelta={walletDelta}
         weeklyActivities={weeklyActivities}
+        history={history}
+        onClearHistory={() => setHistory([])}
         muted={muted}
         audioRunning={audioRunning}
         inspectorOpen={inspectorOpen}

@@ -1,11 +1,14 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { soundEngine } from '../audio/soundEngine';
+import type { HistoryEntry } from '../engine/history';
 import { NuggetIcon } from './NuggetIcon';
 
 interface MynerPhoneShellProps {
   walletBalance: number;
   walletDelta: number | null;
   weeklyActivities: number;
+  history: HistoryEntry[];
+  onClearHistory: () => void;
   muted: boolean;
   audioRunning: boolean;
   inspectorOpen: boolean;
@@ -18,6 +21,8 @@ export function MynerPhoneShell({
   walletBalance,
   walletDelta,
   weeklyActivities,
+  history,
+  onClearHistory,
   muted,
   audioRunning,
   inspectorOpen,
@@ -26,6 +31,7 @@ export function MynerPhoneShell({
   children,
 }: MynerPhoneShellProps) {
   const helpDialogRef = useRef<HTMLDialogElement | null>(null);
+  const historyDialogRef = useRef<HTMLDialogElement | null>(null);
 
   // Light-dismiss fallback for browsers without native <dialog closedby="any">
   useEffect(() => {
@@ -61,6 +67,11 @@ export function MynerPhoneShell({
     helpDialogRef.current?.showModal();
   };
 
+  const openHistory = () => {
+    soundEngine.playWoodTap();
+    historyDialogRef.current?.showModal();
+  };
+
   return (
     <main className="phone-shell" aria-label="MYNER App Demo">
       <header className="myner-hud">
@@ -93,6 +104,16 @@ export function MynerPhoneShell({
             title={muted ? 'Unmute audio' : audioRunning ? 'Music playing · Click to mute' : 'Click to start music'}
           >
             {muted ? '🔇' : audioRunning ? '🔊' : '🔈'}
+          </button>
+
+          <button
+            type="button"
+            className="hud-icon-btn"
+            onClick={openHistory}
+            aria-label={`View saved scan and game history (${history.length})`}
+            title={`History (${history.length})`}
+          >
+            📜
           </button>
 
           <button
@@ -160,6 +181,82 @@ export function MynerPhoneShell({
               Got it — Let’s Weigh!
             </button>
           </form>
+        </div>
+      </dialog>
+
+      <dialog
+        ref={historyDialogRef}
+        className="help-dialog"
+        aria-labelledby="history-dialog-title"
+        {...({ closedby: 'any' } as Record<string, string>)}
+      >
+        <div className="help-dialog-inner">
+          <h1 id="history-dialog-title" className="help-dialog-title">
+            Saved History ({history.length})
+          </h1>
+          {history.length === 0 ? (
+            <p style={{ fontSize: 13, color: 'var(--oak-dark)', margin: '4px 0 12px' }}>
+              No completed scans yet. Finish a round to save your receipt and nuggets here!
+            </p>
+          ) : (
+            <div style={{ display: 'grid', gap: 8, maxHeight: 280, overflowY: 'auto', margin: '4px 0 12px' }}>
+              {history.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    background: '#fff',
+                    border: '2px solid var(--ink)',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                    fontSize: 12,
+                    display: 'grid',
+                    gap: 3,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontWeight: 800 }}>
+                    <span>{item.productName}</span>
+                    <span style={{ color: '#15803D', whiteSpace: 'nowrap' }}>+{item.earned.toFixed(2)}</span>
+                  </div>
+                  {(item.storeName || item.unitPrice || item.totalPrice) && (
+                    <div style={{ color: 'var(--oak-dark)', fontWeight: 700 }}>
+                      {[
+                        item.storeName,
+                        item.unitPrice ? `Unit ${item.unitPrice}` : null,
+                        item.totalPrice ? `Total ${item.totalPrice}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.78 }}>
+                    <span>
+                      {item.stars}★ · {item.tagLabel}
+                    </span>
+                    <span>{new Date(item.at).toLocaleDateString()}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8 }}>
+            {history.length > 0 && (
+              <button
+                type="button"
+                className="myner-btn is-secondary"
+                onClick={() => {
+                  soundEngine.playWoodTap();
+                  onClearHistory();
+                }}
+              >
+                Clear
+              </button>
+            )}
+            <form method="dialog" style={{ flex: 1 }}>
+              <button type="submit" className="myner-btn" style={{ width: '100%' }} autoFocus>
+                Close
+              </button>
+            </form>
+          </div>
         </div>
       </dialog>
     </main>

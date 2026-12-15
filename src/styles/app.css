@@ -551,6 +551,12 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: aspect-ratio 0.2s ease;
+}
+
+.camera-viewport.is-receipt {
+  aspect-ratio: 3 / 4;
+  max-height: 340px;
 }
 
 .camera-video {
@@ -568,6 +574,39 @@ body {
   box-shadow: 0 0 0 999px rgba(18, 11, 7, 0.36);
   pointer-events: none;
   overflow: hidden;
+}
+
+.camera-reticle.is-receipt {
+  inset: 7% 16%;
+  border-style: dashed;
+  border-width: 2.5px;
+  box-shadow: 0 0 0 999px rgba(18, 11, 7, 0.48);
+}
+
+.camera-center-line {
+  position: absolute;
+  top: 8%;
+  bottom: 8%;
+  left: 50%;
+  width: 0;
+  border-left: 1.5px dashed rgba(251, 191, 36, 0.55);
+  transform: translateX(-50%);
+}
+
+.camera-guide-pill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(18, 11, 7, 0.78);
+  border: 1.5px solid var(--gold-bright);
+  color: var(--gold-bright);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
 }
 
 .camera-laser {
@@ -628,6 +667,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .camera-preview-row {
@@ -652,6 +693,7 @@ body {
   font-size: 12px;
   font-weight: 800;
   color: var(--oak-dark);
+  min-width: 0;
 }
 
 /* Miss Kiss Quick Review Screen */
@@ -1432,6 +1474,9 @@ body {
 
 .seed-input {
   flex: 1;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 7px 10px;
   border-radius: 10px;
   border: 2px solid var(--ink);
