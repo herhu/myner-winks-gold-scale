@@ -1,9 +1,6 @@
-import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser';
-import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { createCustomScannedProduct, type HomeProduct, type WeightTier } from '../engine/catalog';
-import { lookupBarcodeOpenFoodFacts } from '../services/barcodeLookup';
 import { analyzeProductPicture, warmOcrWorker } from '../services/imageExtractor';
 
 interface CameraScannerViewProps {
@@ -121,14 +118,12 @@ function readFileFrames(file: File): Promise<{
 
 export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const controlsRef = useRef<IScannerControls | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lookingUpRef = useRef(false);
 
   const [cameraState, setCameraState] = useState<'starting' | 'ready' | 'error'>('starting');
   const [errorText, setErrorText] = useState<string>('');
-  const [receiptGuide, setReceiptGuide] = useState<boolean>(true);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
     'Center your receipt in the frame, then tap Snap & Read Picture.',
@@ -149,14 +144,6 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   const capturedPhoto = capturedParts[0];
 
   const stopCamera = useCallback(() => {
-    if (controlsRef.current) {
-      try {
-        controlsRef.current.stop();
-      } catch {
-        // Ignore stop errors if already released
-      }
-      controlsRef.current = null;
-    }
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) {
         track.stop();
@@ -166,26 +153,14 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   }, []);
 
   const runPictureAnalysis = useCallback(
-    async (highResCanvas: HTMLCanvasElement | null, fallbackName: string, partNum: number) => {
+    async (highResCanvas: HTMLCanvasElement | null, _fallbackName: string, partNum: number) => {
       if (!highResCanvas) return;
       setIsAnalyzing(true);
       setStatusMessage(`Reading Part ${partNum} in background…`);
       const info = await analyzeProductPicture(highResCanvas);
       setIsAnalyzing(false);
 
-      if (info.source === 'barcode-off') {
-        setDraftBarcode(info.barcode ?? 'BARCODE');
-        if (info.name) setDraftName(info.name);
-        if (info.brand) setDraftBrand(info.brand);
-        if (info.sizeLabel) setDraftSize(info.sizeLabel);
-        if (info.tier) setDraftTier(info.tier);
-        setStatusMessage(`Part ${partNum}: Matched "${info.name}" (${info.brand})!`);
-      } else if (info.source === 'barcode-raw') {
-        setDraftBarcode(info.barcode ?? 'BARCODE');
-        setDraftName((prev) => (prev === 'My Home Item' || !prev ? info.name ?? fallbackName : prev));
-        if (info.brand) setDraftBrand(info.brand);
-        setStatusMessage(`Part ${partNum}: Decoded barcode ${info.barcode}!`);
-      } else if (info.source === 'vision' || info.source === 'ocr') {
+      if (info.source === 'vision' || info.source === 'ocr') {
         setDraftBarcode((prev) =>
           prev === 'PHOTO SNAP' || !prev ? (info.source === 'vision' ? 'VISION AI' : 'OCR SCAN') : prev,
         );
@@ -218,45 +193,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     [],
   );
 
-  const handleLiveBarcodeHit = useCallback(
-    async (rawCode: string) => {
-      if (lookingUpRef.current) return;
-      lookingUpRef.current = true;
-      setIsAnalyzing(true);
-      soundEngine.playScanBeep();
-
-      const video = videoRef.current;
-      const { thumbDataUrl } = video ? captureFrames(video) : { thumbDataUrl: undefined };
-      if (thumbDataUrl) setCapturedParts((prev) => [...prev, thumbDataUrl]);
-      setDraftBarcode(rawCode);
-      setStatusMessage(`Barcode ${rawCode} decoded! Looking up product details…`);
-
-      stopCamera();
-
-      const match = await lookupBarcodeOpenFoodFacts(rawCode);
-      setIsAnalyzing(false);
-
-      if (match) {
-        setDraftName(match.name);
-        setDraftBrand(match.brand);
-        setDraftSize(match.sizeLabel);
-        setDraftTier(match.tier);
-        setStatusMessage(`Matched "${match.name}" (${match.brand}) from Open Food Facts!`);
-      } else {
-        setDraftName(`Product #${rawCode.slice(-5)}`);
-        setDraftBrand('Barcode Verified');
-        setDraftSize(`Code ${rawCode}`);
-        setDraftTier('moderate');
-        setStatusMessage(
-          `Decoded barcode ${rawCode}! Not in Open Food Facts — type its name or continue.`,
-        );
-      }
-      setCapturedReady(true);
-    },
-    [stopCamera],
-  );
-
-  // Pre-warm OCR worker & start high-res camera + ZXing live barcode decoder
+  // Pre-warm OCR worker & start 1080p camera for receipt capture
   useEffect(() => {
     if (capturedReady) return;
     warmOcrWorker();
@@ -291,36 +228,6 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         await video.play();
         if (!active) return;
         setCameraState('ready');
-
-        if (!receiptGuide) {
-          const hints = new Map();
-          hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-            BarcodeFormat.EAN_13,
-            BarcodeFormat.EAN_8,
-            BarcodeFormat.UPC_A,
-            BarcodeFormat.UPC_E,
-            BarcodeFormat.CODE_128,
-            BarcodeFormat.CODE_39,
-          ]);
-
-          const reader = new BrowserMultiFormatReader(hints, {
-            delayBetweenScanAttempts: 450,
-            delayBetweenScanSuccess: 1200,
-          });
-
-          const controls = await reader.decodeFromStream(stream, video, (result) => {
-            if (!active || lookingUpRef.current) return;
-            const text = result?.getText()?.trim();
-            if (text) {
-              void handleLiveBarcodeHit(text);
-            }
-          });
-          if (!active) {
-            controls.stop();
-            return;
-          }
-          controlsRef.current = controls;
-        }
       } catch {
         if (!active) return;
         setCameraState('error');
@@ -335,7 +242,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       active = false;
       stopCamera();
     };
-  }, [capturedReady, receiptGuide, handleLiveBarcodeHit, stopCamera]);
+  }, [capturedReady, stopCamera]);
 
   const captureCurrentPhoto = useCallback(
     (sourceLabel: string) => {
@@ -343,7 +250,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       if (!video || video.readyState < 2 || lookingUpRef.current) return;
       lookingUpRef.current = true;
       soundEngine.playScanBeep();
-      const { thumbDataUrl, highResCanvas } = captureFrames(video, receiptGuide);
+      const { thumbDataUrl, highResCanvas } = captureFrames(video, true);
       stopCamera();
 
       const nextPartNum = capturedParts.length + 1;
@@ -363,7 +270,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
       void runPictureAnalysis(highResCanvas, 'My Home Item', nextPartNum);
     },
-    [stopCamera, runPictureAnalysis, capturedParts.length, receiptGuide],
+    [stopCamera, runPictureAnalysis, capturedParts.length],
   );
 
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -412,7 +319,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   };
 
   return (
-    <section className="camera-screen" aria-label="Live Product Barcode Scanner">
+    <section className="camera-screen" aria-label="Receipt Scanner">
       <div className="camera-top-bar">
         <button
           type="button"
@@ -425,31 +332,13 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         >
           ← Back
         </button>
-        <span className="camera-top-title">Live Scanner</span>
-        <button
-          type="button"
-          className="camera-mode-pill"
-          onClick={() => {
-            soundEngine.playWoodTap();
-            setReceiptGuide((prev) => {
-              const next = !prev;
-              setStatusMessage(
-                next
-                  ? 'Center your receipt in the frame, then tap Snap & Read Picture.'
-                  : 'Barcode mode: point at any EAN/UPC barcode to auto-scan, or tap Snap.',
-              );
-              return next;
-            });
-          }}
-          title="Switch between Receipt photo mode and live Barcode mode"
-        >
-          {receiptGuide ? '🧾 Receipt Mode' : '📊 Barcode Mode'}
-        </button>
+        <span className="camera-top-title">Receipt Scanner</span>
+        <span style={{ width: 52 }} aria-hidden="true" />
       </div>
 
       {!capturedReady ? (
         <>
-          <div className={`camera-viewport ${receiptGuide ? 'is-receipt' : ''}`}>
+          <div className="camera-viewport is-receipt">
             {cameraState === 'error' ? (
               <div className="camera-fallback">
                 <div style={{ fontSize: 30, marginBottom: 6 }} aria-hidden="true">
@@ -468,15 +357,11 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
               <>
                 <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
                 <div
-                  className={`camera-reticle ${receiptGuide ? 'is-receipt' : ''} ${isAnalyzing ? 'is-locking' : ''}`}
+                  className={`camera-reticle is-receipt ${isAnalyzing ? 'is-locking' : ''}`}
                   aria-hidden="true"
                 >
-                  {receiptGuide && (
-                    <>
-                      <div className="camera-center-line" />
-                      <div className="camera-guide-pill">Center receipt inside frame</div>
-                    </>
-                  )}
+                  <div className="camera-center-line" />
+                  <div className="camera-guide-pill">Center receipt inside frame</div>
                   <div className="camera-laser" />
                 </div>
                 {(cameraState === 'starting' || isAnalyzing) && (

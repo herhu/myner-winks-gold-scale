@@ -50,7 +50,7 @@ export function ProductScanIntro({
       <Suspense
         fallback={
           <div className="camera-screen" style={{ alignItems: 'center', justifyContent: 'center' }}>
-            Loading barcode scanner…
+            Loading receipt scanner…
           </div>
         }
       >
@@ -88,7 +88,7 @@ export function ProductScanIntro({
             setCameraOpen(true);
           }}
         >
-          📷 Scan Real Product (Camera / Barcode)
+          📷 Scan Receipt / Product (Camera)
         </button>
 
         <div className="product-grid">
