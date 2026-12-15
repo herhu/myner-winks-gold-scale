@@ -5,7 +5,6 @@ import { soundEngine } from '../audio/soundEngine';
 import { createCustomScannedProduct, type HomeProduct, type WeightTier } from '../engine/catalog';
 import { lookupBarcodeOpenFoodFacts } from '../services/barcodeLookup';
 import { analyzeProductPicture, warmOcrWorker } from '../services/imageExtractor';
-import { getSavedGeminiKey, setSavedGeminiKey } from '../services/visionReceipt';
 
 interface CameraScannerViewProps {
   onScanned: (product: HomeProduct) => void;
@@ -129,13 +128,10 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
   const [cameraState, setCameraState] = useState<'starting' | 'ready' | 'error'>('starting');
   const [errorText, setErrorText] = useState<string>('');
-  const [autoScan, setAutoScan] = useState<boolean>(false);
   const [receiptGuide, setReceiptGuide] = useState<boolean>(true);
-  const [hasVisionKey, setHasVisionKey] = useState<boolean>(() => Boolean(getSavedGeminiKey()));
-  const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
-    'Center receipt or product in frame, then tap Snap & Read Picture (barcodes auto-detect!).',
+    'Center your receipt in the frame, then tap Snap & Read Picture.',
   );
 
   // Quick confirm state after capture
@@ -363,93 +359,12 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       } else {
         setDraftSize(`${nextPartNum}-part scan`);
       }
-      setHoldProgress(100);
       setCapturedReady(true);
 
       void runPictureAnalysis(highResCanvas, 'My Home Item', nextPartNum);
     },
     [stopCamera, runPictureAnalysis, capturedParts.length, receiptGuide],
   );
-
-  // Hands-free steady-hold auto-scan runs alongside live barcode decoding by default!
-  useEffect(() => {
-    if (cameraState !== 'ready' || capturedReady || !autoScan) {
-      setHoldProgress(0);
-      return;
-    }
-
-    const probeCanvas = document.createElement('canvas');
-    probeCanvas.width = 48;
-    probeCanvas.height = 48;
-    const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
-    if (!probeCtx) return;
-
-    let baselineLuma: Float32Array | null = null;
-    let prevLuma: Float32Array | null = null;
-    let steadyTicks = 0;
-    const REQUIRED_TICKS = receiptGuide ? 10 : 8; // ~1.8s steady hold for crisp receipt focus
-
-    const timer = window.setInterval(() => {
-      const video = videoRef.current;
-      if (!video || video.readyState < 2 || lookingUpRef.current) return;
-
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-      const crop = Math.min(vw, vh) * 0.65;
-      probeCtx.drawImage(video, (vw - crop) / 2, (vh - crop) / 2, crop, crop, 0, 0, 48, 48);
-      const pixels = probeCtx.getImageData(0, 0, 48, 48).data;
-      const luma = new Float32Array(48 * 48);
-      for (let i = 0; i < luma.length; i++) {
-        const p = i * 4;
-        luma[i] = pixels[p] * 0.299 + pixels[p + 1] * 0.587 + pixels[p + 2] * 0.114;
-      }
-
-      // Measure visual detail so a covered/dark lens doesn't auto-snap
-      let edgeSum = 0;
-      for (let y = 0; y < 48; y++) {
-        for (let x = 1; x < 48; x++) {
-          edgeSum += Math.abs(luma[y * 48 + x] - luma[y * 48 + x - 1]);
-        }
-      }
-      const edgeEnergy = edgeSum / (48 * 47);
-
-      if (!baselineLuma || !prevLuma) {
-        baselineLuma = luma;
-        prevLuma = luma;
-        return;
-      }
-
-      let frameDiff = 0;
-      let baselineDiff = 0;
-      for (let i = 0; i < luma.length; i++) {
-        frameDiff += Math.abs(luma[i] - prevLuma[i]);
-        baselineDiff += Math.abs(luma[i] - baselineLuma[i]);
-      }
-      frameDiff /= luma.length;
-      baselineDiff /= luma.length;
-      prevLuma = luma;
-
-      const hasDetail = edgeEnergy >= (receiptGuide ? 14.0 : 8.0);
-      const isSteady = frameDiff < (receiptGuide ? 5.5 : 8.5);
-      const itemPresent = baselineDiff >= 12.0 || edgeEnergy >= 16.0;
-
-      if (hasDetail && isSteady && itemPresent) {
-        steadyTicks++;
-        setHoldProgress(Math.min(100, Math.round((steadyTicks / REQUIRED_TICKS) * 100)));
-        if (steadyTicks >= 2 && steadyTicks < REQUIRED_TICKS) {
-          setStatusMessage('Hold steady… auto-scanning!');
-        }
-        if (steadyTicks >= REQUIRED_TICKS) {
-          captureCurrentPhoto('Auto-scan');
-        }
-      } else {
-        steadyTicks = Math.max(0, steadyTicks - 2);
-        setHoldProgress(Math.round((steadyTicks / REQUIRED_TICKS) * 100));
-      }
-    }, 180);
-
-    return () => window.clearInterval(timer);
-  }, [cameraState, capturedReady, autoScan, captureCurrentPhoto, receiptGuide]);
 
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -511,66 +426,25 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
           ← Back
         </button>
         <span className="camera-top-title">Live Scanner</span>
-        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <button
-            type="button"
-            className="camera-mode-pill"
-            style={{
-              background: hasVisionKey ? 'var(--gold-bright)' : undefined,
-              color: hasVisionKey ? 'var(--ink)' : undefined,
-            }}
-            onClick={() => {
-              soundEngine.playWoodTap();
-              const current = getSavedGeminiKey();
-              const next = window.prompt(
-                'Paste your Gemini API key for Vision AI receipt scanning (stored only in your browser localStorage, leave empty to clear):',
-                current,
+        <button
+          type="button"
+          className="camera-mode-pill"
+          onClick={() => {
+            soundEngine.playWoodTap();
+            setReceiptGuide((prev) => {
+              const next = !prev;
+              setStatusMessage(
+                next
+                  ? 'Center your receipt in the frame, then tap Snap & Read Picture.'
+                  : 'Barcode mode: point at any EAN/UPC barcode to auto-scan, or tap Snap.',
               );
-              if (next !== null) {
-                setSavedGeminiKey(next);
-                const enabled = Boolean(getSavedGeminiKey());
-                setHasVisionKey(enabled);
-                setStatusMessage(
-                  enabled
-                    ? '🧠 Gemini Vision AI active! Center your receipt and tap 📸 Snap & Read Picture.'
-                    : 'AI key cleared — using local barcode + OCR scanner.',
-                );
-              }
-            }}
-            title={hasVisionKey ? 'Gemini Vision AI active (click to change key)' : 'Add Gemini API key for AI Vision receipt scanning'}
-          >
-            {hasVisionKey ? '🧠 AI Vision ON' : '🔑 AI Key'}
-          </button>
-          <button
-            type="button"
-            className="camera-mode-pill"
-            onClick={() => {
-              soundEngine.playWoodTap();
-              setReceiptGuide((prev) => !prev);
-            }}
-            title="Toggle centered receipt framing guide"
-          >
-            {receiptGuide ? '🧾 Receipt Frame' : '📦 Wide Frame'}
-          </button>
-          <button
-            type="button"
-            className="camera-mode-pill"
-            onClick={() => {
-              soundEngine.playWoodTap();
-              setAutoScan((prev) => {
-                const next = !prev;
-                setStatusMessage(
-                  next
-                    ? 'Hold barcode, product, or receipt steady in frame — auto-scans in 1.4s!'
-                    : 'Manual mode: auto-detects barcodes or tap Snap & Read Picture.',
-                );
-                return next;
-              });
-            }}
-          >
-            {autoScan ? '✨ Auto-Scan ON' : '📊 Barcode Only'}
-          </button>
-        </div>
+              return next;
+            });
+          }}
+          title="Switch between Receipt photo mode and live Barcode mode"
+        >
+          {receiptGuide ? '🧾 Receipt Mode' : '📊 Barcode Mode'}
+        </button>
       </div>
 
       {!capturedReady ? (
@@ -594,7 +468,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
               <>
                 <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
                 <div
-                  className={`camera-reticle ${receiptGuide ? 'is-receipt' : ''} ${holdProgress > 15 || isAnalyzing ? 'is-locking' : ''}`}
+                  className={`camera-reticle ${receiptGuide ? 'is-receipt' : ''} ${isAnalyzing ? 'is-locking' : ''}`}
                   aria-hidden="true"
                 >
                   {receiptGuide && (
@@ -604,11 +478,6 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
                     </>
                   )}
                   <div className="camera-laser" />
-                  {autoScan && holdProgress > 0 && (
-                    <div className="camera-hold-track">
-                      <div className="camera-hold-fill" style={{ width: `${holdProgress}%` }} />
-                    </div>
-                  )}
                 </div>
                 {(cameraState === 'starting' || isAnalyzing) && (
                   <div className="camera-loading-overlay">

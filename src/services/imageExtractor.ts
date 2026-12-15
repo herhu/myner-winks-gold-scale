@@ -26,9 +26,9 @@ export function warmOcrWorker(): void {
 }
 
 /**
- * Downscales to ~1400px max dimension and applies local adaptive thresholding
- * (integral-image box mean) so faded thermal receipts under uneven lighting
- * become crisp black-on-white text for Tesseract OCR.
+ * Downscales to ~1400px max dimension and applies percentile auto-levels
+ * grayscale normalization (5th–95th percentile stretch) so thermal receipts
+ * and labels have crisp contrast without salt-and-pepper webcam noise.
  */
 function createFastOcrCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
   const maxDim = 1400;
@@ -47,44 +47,43 @@ function createFastOcrCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement
   const d = img.data;
   const n = w * h;
   const gray = new Uint8Array(n);
-  const integral = new Int32Array((w + 1) * (h + 1));
+  const hist = new Int32Array(256);
 
-  for (let y = 0; y < h; y++) {
-    let rowSum = 0;
-    const rowOff = y * w;
-    const intOff = (y + 1) * (w + 1);
-    const prevIntOff = y * (w + 1);
-    for (let x = 0; x < w; x++) {
-      const idx = (rowOff + x) * 4;
-      const g = Math.round(d[idx] * 0.299 + d[idx + 1] * 0.587 + d[idx + 2] * 0.114);
-      gray[rowOff + x] = g;
-      rowSum += g;
-      integral[intOff + x + 1] = integral[prevIntOff + x + 1] + rowSum;
-    }
+  for (let i = 0; i < n; i++) {
+    const idx = i * 4;
+    const g = Math.round(d[idx] * 0.299 + d[idx + 1] * 0.587 + d[idx + 2] * 0.114);
+    gray[i] = g;
+    hist[g]++;
   }
 
-  const r = Math.max(10, Math.round(Math.min(w, h) * 0.025));
-  for (let y = 0; y < h; y++) {
-    const y1 = Math.max(0, y - r);
-    const y2 = Math.min(h - 1, y + r);
-    for (let x = 0; x < w; x++) {
-      const x1 = Math.max(0, x - r);
-      const x2 = Math.min(w - 1, x + r);
-      const count = (x2 - x1 + 1) * (y2 - y1 + 1);
-      const sum =
-        integral[(y2 + 1) * (w + 1) + (x2 + 1)] -
-        integral[y1 * (w + 1) + (x2 + 1)] -
-        integral[(y2 + 1) * (w + 1) + x1] +
-        integral[y1 * (w + 1) + x1];
-      const localMean = sum / count;
-      const g = gray[y * w + x];
-      // Soft adaptive contrast + threshold for crisp thermal ink
-      const v = g < localMean - 8 ? 0 : g > localMean - 2 ? 255 : Math.round(((g - (localMean - 8)) / 6) * 255);
-      const idx = (y * w + x) * 4;
-      d[idx] = v;
-      d[idx + 1] = v;
-      d[idx + 2] = v;
+  let lo = 0;
+  let hi = 255;
+  const loCut = Math.floor(n * 0.03);
+  const hiCut = Math.floor(n * 0.96);
+  let acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= loCut) {
+      lo = v;
+      break;
     }
+  }
+  acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= hiCut) {
+      hi = v;
+      break;
+    }
+  }
+  const span = Math.max(20, hi - lo);
+
+  for (let i = 0; i < n; i++) {
+    const stretched = Math.max(0, Math.min(255, Math.round(((gray[i] - lo) / span) * 255)));
+    const idx = i * 4;
+    d[idx] = stretched;
+    d[idx + 1] = stretched;
+    d[idx + 2] = stretched;
   }
 
   ctx.putImageData(img, 0, 0);
@@ -309,9 +308,10 @@ export async function analyzeProductPicture(
     const confidence = result?.data?.confidence ?? 0;
     const parsed = parseOcrProductText(rawText);
 
+    const hasPrice = Boolean(parsed.totalPrice || parsed.unitPrice);
     const hasMeaningfulContent =
-      confidence >= 40 &&
-      (Boolean(parsed.totalPrice || parsed.unitPrice) || Boolean(parsed.name && parsed.name.length >= 4));
+      (hasPrice && confidence >= 25) ||
+      (confidence >= 38 && Boolean(parsed.name && parsed.name.length >= 4));
 
     if (hasMeaningfulContent && (parsed.name || parsed.totalPrice || parsed.storeName)) {
       return {
