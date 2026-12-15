@@ -213,7 +213,9 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         );
       } else {
         setStatusMessage(
-          `Part ${partNum} saved! Scan another part or edit details below.`,
+          info.rawSnippet
+            ? `Vision AI note: ${info.rawSnippet} — edit details below or tap + Scan Next Part.`
+            : `Part ${partNum} saved! Scan another part or edit details below.`,
         );
       }
     },
@@ -294,34 +296,35 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         if (!active) return;
         setCameraState('ready');
 
-        const hints = new Map();
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-          BarcodeFormat.EAN_13,
-          BarcodeFormat.EAN_8,
-          BarcodeFormat.UPC_A,
-          BarcodeFormat.UPC_E,
-          BarcodeFormat.CODE_128,
-          BarcodeFormat.CODE_39,
-          BarcodeFormat.QR_CODE,
-        ]);
+        if (!receiptGuide) {
+          const hints = new Map();
+          hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.CODE_128,
+            BarcodeFormat.CODE_39,
+          ]);
 
-        const reader = new BrowserMultiFormatReader(hints, {
-          delayBetweenScanAttempts: 450,
-          delayBetweenScanSuccess: 1200,
-        });
+          const reader = new BrowserMultiFormatReader(hints, {
+            delayBetweenScanAttempts: 450,
+            delayBetweenScanSuccess: 1200,
+          });
 
-        const controls = await reader.decodeFromStream(stream, video, (result) => {
-          if (!active || lookingUpRef.current) return;
-          const text = result?.getText()?.trim();
-          if (text) {
-            void handleLiveBarcodeHit(text);
+          const controls = await reader.decodeFromStream(stream, video, (result) => {
+            if (!active || lookingUpRef.current) return;
+            const text = result?.getText()?.trim();
+            if (text) {
+              void handleLiveBarcodeHit(text);
+            }
+          });
+          if (!active) {
+            controls.stop();
+            return;
           }
-        });
-        if (!active) {
-          controls.stop();
-          return;
+          controlsRef.current = controls;
         }
-        controlsRef.current = controls;
       } catch {
         if (!active) return;
         setCameraState('error');
@@ -336,7 +339,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       active = false;
       stopCamera();
     };
-  }, [capturedReady, handleLiveBarcodeHit, stopCamera]);
+  }, [capturedReady, receiptGuide, handleLiveBarcodeHit, stopCamera]);
 
   const captureCurrentPhoto = useCallback(
     (sourceLabel: string) => {

@@ -158,24 +158,28 @@ export async function scanReceiptWithVision(
     }
   }
 
-  // 2. Optional Vercel serverless proxy (/api/scan-receipt) when deployed with GEMINI_API_KEY
-  try {
-    const res = await fetch('/api/scan-receipt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64 }),
-      signal: AbortSignal.timeout(12000),
-    });
-    if (res.ok) {
-      const parsed = (await res.json()) as VisionReceiptResult;
-      return toExtractedInfo(parsed);
-    }
-  } catch {
-    // Expected on static hosts (GitHub Pages / localhost without backend)
-  }
-
   if (lastError) {
     return { source: 'none', rawSnippet: lastError };
+  }
+
+  // 2. Optional Vercel serverless proxy (/api/scan-receipt) when deployed with GEMINI_API_KEY
+  const isStaticHost =
+    typeof window !== 'undefined' && /github\.io$/i.test(window.location.hostname);
+  if (!apiKey && !isStaticHost) {
+    try {
+      const res = await fetch('/api/scan-receipt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64 }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const parsed = (await res.json()) as VisionReceiptResult;
+        return toExtractedInfo(parsed);
+      }
+    } catch {
+      // Expected on static hosts without backend
+    }
   }
 
   return null;

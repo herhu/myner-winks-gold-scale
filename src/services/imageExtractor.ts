@@ -330,5 +330,7 @@ export async function analyzeProductPicture(
     // Graceful fallback
   }
 
-  return { source: 'none' };
+  return visionInfo?.rawSnippet
+    ? { source: 'none', rawSnippet: visionInfo.rawSnippet }
+    : { source: 'none' };
 }
