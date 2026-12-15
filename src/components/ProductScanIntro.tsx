@@ -69,7 +69,7 @@ export function ProductScanIntro({
     return (
       <section className="scan-screen" aria-label="Scan a product at home">
         <div className="activity-banner">
-          <img src="/assets/characters/miss-kiss.svg" alt="Miss Kiss holding her review clipboard" />
+          <img src="assets/characters/miss-kiss.svg" alt="Miss Kiss holding her review clipboard" />
           <div>
             <span className="activity-kicker">New MYNER Activity</span>
             <h1 className="activity-title">Home Product Review</h1>
@@ -217,7 +217,7 @@ export function ProductScanIntro({
         <img
           key={`kiss-${reactionBounce}`}
           className="cast-pop"
-          src="/assets/characters/miss-kiss.svg"
+          src="assets/characters/miss-kiss.svg"
           alt="Miss Kiss"
         />
         <img
@@ -225,8 +225,8 @@ export function ProductScanIntro({
           className="cast-pop"
           src={
             review.stars >= 4
-              ? '/assets/characters/mort_static_pickaxe_up.png'
-              : '/assets/characters/mort_static_default_idle.png'
+              ? 'assets/characters/mort_static_pickaxe_up.png'
+              : 'assets/characters/mort_static_default_idle.png'
           }
           alt="Mort"
         />

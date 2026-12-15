@@ -96,8 +96,8 @@ export function SummaryReceipt({
           <img
             src={
               isSnapped
-                ? '/assets/characters/mort_static_default_idle.png'
-                : '/assets/characters/mort_static_pickaxe_up.png'
+                ? 'assets/characters/mort_static_default_idle.png'
+                : 'assets/characters/mort_static_pickaxe_up.png'
             }
             alt="Mort"
           />
@@ -188,8 +188,8 @@ export function SummaryReceipt({
 
         {isComplete && (
           <div className="streak-celebration-cast">
-            <img src="/assets/characters/muffin_static_jump_celebration.png" alt="Muffin celebrating" />
-            <img src="/assets/characters/mort_static_jumping_with_nuggets.png" alt="Mort celebrating" />
+            <img src="assets/characters/muffin_static_jump_celebration.png" alt="Muffin celebrating" />
+            <img src="assets/characters/mort_static_jumping_with_nuggets.png" alt="Mort celebrating" />
           </div>
         )}
       </div>

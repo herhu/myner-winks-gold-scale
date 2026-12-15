@@ -177,7 +177,7 @@ export function ScaleGameScreen({
     <section className="scale-screen" aria-label="Mr. Winks' Gold Scale mini-game">
       <div className="winks-header">
         <div key={winksKick} className={`winks-avatar-wrap ${winksMoodClass}`}>
-          <img src="/assets/characters/mr-winks.svg" alt="Mr. Winks the Town Assayer" />
+          <img src="assets/characters/mr-winks.svg" alt="Mr. Winks the Town Assayer" />
           {(roundState.tensionBand === 'strained' || roundState.isGoldenZone) &&
             roundState.status === 'playing' && (
               <span className="winks-mood-badge" aria-hidden="true">

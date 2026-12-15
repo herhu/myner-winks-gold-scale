@@ -19,16 +19,16 @@ export function EndingScene({ roundState, onContinue }: EndingSceneProps) {
   }, [isSnapped, isEureka]);
 
   const mortSprite = isSnapped
-    ? '/assets/characters/mort_static_sad.png'
+    ? 'assets/characters/mort_static_sad.png'
     : isEureka
-      ? '/assets/characters/mort_static_jumping_with_nuggets.png'
-      : '/assets/characters/mort_static_holding_nugget.png';
+      ? 'assets/characters/mort_static_jumping_with_nuggets.png'
+      : 'assets/characters/mort_static_holding_nugget.png';
 
   const muffinSprite = isSnapped
-    ? '/assets/characters/muffin_static_default_idle.png'
+    ? 'assets/characters/muffin_static_default_idle.png'
     : isEureka
-      ? '/assets/characters/muffin_static_jump_celebration.png'
-      : '/assets/characters/muffin_static_happy.png';
+      ? 'assets/characters/muffin_static_jump_celebration.png'
+      : 'assets/characters/muffin_static_happy.png';
 
   return (
     <section
