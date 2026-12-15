@@ -296,7 +296,7 @@ export async function analyzeProductPicture(
 
   // Prefer Vision AI (Gemini Flash-Lite) when configured, falling back to local Tesseract OCR
   const visionInfo = await scanReceiptWithVision(highResCanvas);
-  if (visionInfo) {
+  if (visionInfo && visionInfo.source === 'vision') {
     return visionInfo;
   }
 

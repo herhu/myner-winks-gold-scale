@@ -304,11 +304,10 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
           BarcodeFormat.CODE_39,
           BarcodeFormat.QR_CODE,
         ]);
-        hints.set(DecodeHintType.TRY_HARDER, true);
 
         const reader = new BrowserMultiFormatReader(hints, {
-          delayBetweenScanAttempts: 180,
-          delayBetweenScanSuccess: 1000,
+          delayBetweenScanAttempts: 450,
+          delayBetweenScanSuccess: 1200,
         });
 
         const controls = await reader.decodeFromStream(stream, video, (result) => {
@@ -526,7 +525,13 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
               );
               if (next !== null) {
                 setSavedGeminiKey(next);
-                setHasVisionKey(Boolean(getSavedGeminiKey()));
+                const enabled = Boolean(getSavedGeminiKey());
+                setHasVisionKey(enabled);
+                setStatusMessage(
+                  enabled
+                    ? '🧠 Gemini Vision AI active! Center your receipt and tap 📸 Snap & Read Picture.'
+                    : 'AI key cleared — using local barcode + OCR scanner.',
+                );
               }
             }}
             title={hasVisionKey ? 'Gemini Vision AI active (click to change key)' : 'Add Gemini API key for AI Vision receipt scanning'}

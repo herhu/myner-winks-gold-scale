@@ -2,7 +2,7 @@ import type { ExtractedPhotoInfo } from './imageExtractor';
 import { inferTierFromQuantity } from './barcodeLookup';
 
 export const GEMINI_KEY_STORAGE = 'myner-gemini-key-v1';
-const GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 
 export interface VisionReceiptResult {
   storeName?: string;
@@ -113,39 +113,48 @@ export async function scanReceiptWithVision(
   const apiKey = getSavedGeminiKey();
 
   // 1. Direct browser call when user has configured a Gemini API key
+  let lastError = '';
   if (apiKey) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: RECEIPT_VISION_PROMPT },
-                { inline_data: { mime_type: 'image/jpeg', data: imageBase64 } },
-              ],
+    for (const model of GEMINI_MODELS) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: RECEIPT_VISION_PROMPT },
+                  { inline_data: { mime_type: 'image/jpeg', data: imageBase64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+              responseSchema: RECEIPT_RESPONSE_SCHEMA,
             },
-          ],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-            responseSchema: RECEIPT_RESPONSE_SCHEMA,
-          },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-        const parsed = parseVisionJson(text);
-        if (parsed) return toExtractedInfo(parsed);
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          const parsed = parseVisionJson(text);
+          if (parsed) {
+            const info = toExtractedInfo(parsed);
+            if (info) return info;
+          }
+        } else {
+          lastError = `Gemini HTTP ${res.status}`;
+          if (res.status !== 404) break;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Vision request failed';
       }
-    } catch {
-      // Fall through to Vercel endpoint or local OCR
     }
   }
 
@@ -163,6 +172,10 @@ export async function scanReceiptWithVision(
     }
   } catch {
     // Expected on static hosts (GitHub Pages / localhost without backend)
+  }
+
+  if (lastError) {
+    return { source: 'none', rawSnippet: lastError };
   }
 
   return null;
