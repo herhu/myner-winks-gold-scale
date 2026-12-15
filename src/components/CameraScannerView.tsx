@@ -93,11 +93,11 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
   const [cameraState, setCameraState] = useState<'starting' | 'ready' | 'error'>('starting');
   const [errorText, setErrorText] = useState<string>('');
-  const [scanMode, setScanMode] = useState<'barcode' | 'photo-auto'>('barcode');
+  const [autoScan, setAutoScan] = useState<boolean>(true);
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
-    'Hold barcode or product label in frame — or snap a photo to read text!',
+    'Hold barcode, product, or receipt steady in frame — auto-scans in 1.4s!',
   );
 
   // Quick confirm state after capture
@@ -327,9 +327,9 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     [stopCamera, runPictureAnalysis, capturedParts.length],
   );
 
-  // Optional hands-free photo-hold mode
+  // Hands-free steady-hold auto-scan runs alongside live barcode decoding by default!
   useEffect(() => {
-    if (cameraState !== 'ready' || capturedReady || scanMode !== 'photo-auto') {
+    if (cameraState !== 'ready' || capturedReady || !autoScan) {
       setHoldProgress(0);
       return;
     }
@@ -340,9 +340,10 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
     if (!probeCtx) return;
 
+    let baselineLuma: Float32Array | null = null;
     let prevLuma: Float32Array | null = null;
     let steadyTicks = 0;
-    const REQUIRED_TICKS = 9;
+    const REQUIRED_TICKS = 8; // ~1.4s steady hold
 
     const timer = window.setInterval(() => {
       const video = videoRef.current;
@@ -359,23 +360,43 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         luma[i] = pixels[p] * 0.299 + pixels[p + 1] * 0.587 + pixels[p + 2] * 0.114;
       }
 
-      if (!prevLuma) {
+      // Measure visual detail so a covered/dark lens doesn't auto-snap
+      let edgeSum = 0;
+      for (let y = 0; y < 48; y++) {
+        for (let x = 1; x < 48; x++) {
+          edgeSum += Math.abs(luma[y * 48 + x] - luma[y * 48 + x - 1]);
+        }
+      }
+      const edgeEnergy = edgeSum / (48 * 47);
+
+      if (!baselineLuma || !prevLuma) {
+        baselineLuma = luma;
         prevLuma = luma;
         return;
       }
 
       let frameDiff = 0;
+      let baselineDiff = 0;
       for (let i = 0; i < luma.length; i++) {
         frameDiff += Math.abs(luma[i] - prevLuma[i]);
+        baselineDiff += Math.abs(luma[i] - baselineLuma[i]);
       }
       frameDiff /= luma.length;
+      baselineDiff /= luma.length;
       prevLuma = luma;
 
-      if (frameDiff < 7.5) {
+      const hasDetail = edgeEnergy >= 6.0;
+      const isSteady = frameDiff < 8.5;
+      const itemPresent = baselineDiff >= 5.0 || edgeEnergy >= 11.0;
+
+      if (hasDetail && isSteady && itemPresent) {
         steadyTicks++;
         setHoldProgress(Math.min(100, Math.round((steadyTicks / REQUIRED_TICKS) * 100)));
+        if (steadyTicks >= 2 && steadyTicks < REQUIRED_TICKS) {
+          setStatusMessage('Hold steady… auto-scanning!');
+        }
         if (steadyTicks >= REQUIRED_TICKS) {
-          captureCurrentPhoto('Hands-free photo');
+          captureCurrentPhoto('Auto-scan');
         }
       } else {
         steadyTicks = Math.max(0, steadyTicks - 2);
@@ -384,7 +405,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     }, 180);
 
     return () => window.clearInterval(timer);
-  }, [cameraState, capturedReady, scanMode, captureCurrentPhoto]);
+  }, [cameraState, capturedReady, autoScan, captureCurrentPhoto]);
 
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -451,18 +472,18 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
           className="camera-mode-pill"
           onClick={() => {
             soundEngine.playWoodTap();
-            setScanMode((prev) => {
-              const next = prev === 'barcode' ? 'photo-auto' : 'barcode';
+            setAutoScan((prev) => {
+              const next = !prev;
               setStatusMessage(
-                next === 'barcode'
-                  ? 'Hold barcode or product label in frame — or snap a photo to read text!'
-                  : 'Hands-free photo mode: hold any item steady for 1.6s to auto-snap & read!',
+                next
+                  ? 'Hold barcode, product, or receipt steady in frame — auto-scans in 1.4s!'
+                  : 'Manual mode: auto-detects barcodes or tap Snap & Read Picture.',
               );
               return next;
             });
           }}
         >
-          {scanMode === 'barcode' ? '📊 Barcode Scan' : '✨ Hands-Free Photo'}
+          {autoScan ? '✨ Auto-Scan ON' : '📊 Barcode Only'}
         </button>
       </div>
 
@@ -491,7 +512,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
                   aria-hidden="true"
                 >
                   <div className="camera-laser" />
-                  {scanMode === 'photo-auto' && holdProgress > 0 && (
+                  {autoScan && holdProgress > 0 && (
                     <div className="camera-hold-track">
                       <div className="camera-hold-fill" style={{ width: `${holdProgress}%` }} />
                     </div>
