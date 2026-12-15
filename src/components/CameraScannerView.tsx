@@ -153,7 +153,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   }, []);
 
   const runPictureAnalysis = useCallback(
-    async (highResCanvas: HTMLCanvasElement | null, _fallbackName: string, partNum: number) => {
+    async (highResCanvas: HTMLCanvasElement | null, fallbackName: string, partNum: number) => {
       if (!highResCanvas) return;
       setIsAnalyzing(true);
       setStatusMessage(`Reading Part ${partNum} in background…`);
@@ -162,10 +162,16 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
       if (info.source === 'vision' || info.source === 'ocr') {
         setDraftBarcode((prev) =>
-          prev === 'PHOTO SNAP' || !prev ? (info.source === 'vision' ? 'VISION AI' : 'OCR SCAN') : prev,
+          prev === 'PHOTO SNAP' || prev === 'PHOTO' || !prev
+            ? info.source === 'vision'
+              ? 'VISION AI'
+              : 'OCR SCAN'
+            : prev,
         );
         if (info.name) {
-          setDraftName((prev) => (prev === 'My Home Item' || !prev ? info.name! : prev));
+          setDraftName((prev) =>
+            prev === 'My Home Item' || prev === fallbackName || !prev ? info.name! : prev,
+          );
         }
         if (info.storeName) {
           setDraftStore((prev) => prev || info.storeName!);

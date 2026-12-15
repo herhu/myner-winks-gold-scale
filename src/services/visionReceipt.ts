@@ -13,14 +13,6 @@ export interface VisionReceiptResult {
 }
 
 export function getSavedGeminiKey(): string {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const k = localStorage.getItem(GEMINI_KEY_STORAGE)?.trim();
-      if (k) return k;
-    }
-  } catch {
-    // Ignore storage errors
-  }
   const envKey = (import.meta as { env?: Record<string, string | undefined> }).env
     ?.VITE_GEMINI_API_KEY;
   return envKey?.trim() ?? '';

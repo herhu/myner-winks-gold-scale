@@ -135,9 +135,19 @@ export function parseOcrProductText(rawText: string): {
   const priceTokenRe = /(?:[€$£]\s*(?:\d+[.,]\d{2}|\d{2,})|\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{2})?\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£])|\d+[.,]\d{2}\s*(?:[€$£]|EUR|USD|HUF|Ft)?)/i;
   const bareAmountRe = /\d{1,3}(?:[\s.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/;
   const qtyUnitPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:l|I|kg|g|ml|db|pcs|st)?\s*[xX×]\s*(\d+(?:[\s.,]\d{3})*(?:[.,]\d{1,2})?(?:\s*(?:Ft|HUF|EUR|USD|Et|Fl|Pt|[€$£]))?|[€$£]\s*\d+(?:[.,]\d{1,2})?)/i;
-  const totalLabelRe = /\b(total|summe|importe|amount|due|pagar|osszeg|0sszeg|vegosszeg|fizetendo|grand\s*total)\b/i;
+  const totalLabelRe = /(?:total|summe|importe|amount|due|pagar|[o0gqbcd]?ssze[g68]|vegosszeg|fizetendo|grand\s*total)/i;
 
   const normCurrency = (p: string) => p.replace(/\s+/g, ' ').replace(/\b(?:Et|Fl|Pt)\b/i, 'Ft').trim();
+  const parseNumeric = (p: string) => {
+    const cleaned = p.replace(/[^0-9.,]/g, '');
+    if (!cleaned) return 0;
+    // Handle decimal comma/dot at end (e.g. 12,90 or 8.99) vs thousands separator (18 436 or 18.436)
+    if (/[.,]\d{2}$/.test(cleaned)) {
+      return parseFloat(cleaned.replace(/[.,](?=\d{3})/g, '').replace(',', '.')) || 0;
+    }
+    return parseFloat(cleaned.replace(/[.,]/g, '')) || 0;
+  };
+  const allCurrencyPrices: Array<{ raw: string; value: number }> = [];
 
   let totalPrice: string | undefined;
   let unitPrice: string | undefined;
@@ -199,11 +209,37 @@ export function parseOcrProductText(rawText: string): {
 
     const pm = line.match(priceTokenRe);
     if (!pm) continue;
+    const normPm = normCurrency(pm[0]);
+    allCurrencyPrices.push({ raw: normPm, value: parseNumeric(normPm) });
     if (!unitPrice && !metaSkipRe.test(f) && !/\b(tax|iva|vat|change|cambio|subtotal)\b/i.test(f)) {
-      unitPrice = normCurrency(pm[0]);
+      unitPrice = normPm;
       const cleanedItem = cleanItemName(line.replace(/\b\d+\s*[xX×]\b/, ''));
       if (cleanedItem.length >= 3 && /[a-zA-ZÀ-ÿ]{2,}/.test(cleanedItem) && !companyEntityRe.test(fold(cleanedItem))) {
         boughtItemFromLine = cleanedItem.slice(0, 36);
+      }
+    }
+  }
+
+  // Fallback for totalPrice: pick the largest explicit currency amount if no total keyword was legible
+  if (!totalPrice && allCurrencyPrices.length > 0) {
+    const largest = [...allCurrencyPrices].sort((a, b) => b.value - a.value)[0];
+    if (largest && largest.value > 0 && largest.raw !== unitPrice) {
+      totalPrice = largest.raw;
+    }
+  }
+  // Fallback for Hungarian/EU line total like "EFECTA 95 #NB# 18 436 C00"
+  if (!totalPrice && unitPrice) {
+    const unitCur = (unitPrice.match(/(?:Ft|HUF|EUR|USD|[€$£])/i) ?? [''])[0];
+    const unitVal = parseNumeric(unitPrice);
+    for (let i = 0; i < lines.length; i++) {
+      if (isBuyerLine(i) || addressRe.test(fold(lines[i]))) continue;
+      const m = lines[i].match(/\b(\d{1,3}(?:\s\d{3})+)\b/);
+      if (m) {
+        const v = parseNumeric(m[1]);
+        if (v > unitVal) {
+          totalPrice = unitCur ? `${m[1]} ${unitCur}` : m[1];
+          break;
+        }
       }
     }
   }
