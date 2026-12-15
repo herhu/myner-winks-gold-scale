@@ -8,73 +8,6 @@ interface CameraScannerViewProps {
   onCancel: () => void;
 }
 
-function captureFrames(
-  video: HTMLVideoElement,
-  cropReceipt = false,
-): {
-  thumbDataUrl: string | undefined;
-  highResCanvas: HTMLCanvasElement | null;
-} {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  if (!vw || !vh) return { thumbDataUrl: undefined, highResCanvas: null };
-
-  // Account for CSS object-fit: cover so crop matches what user sees in the viewport
-  const cw = video.clientWidth || vw;
-  const ch = video.clientHeight || vh;
-  const videoAR = vw / vh;
-  const boxAR = cw / ch;
-  let visX = 0;
-  let visY = 0;
-  let visW = vw;
-  let visH = vh;
-  if (videoAR > boxAR) {
-    visW = Math.round(vh * boxAR);
-    visX = Math.round((vw - visW) / 2);
-  } else if (videoAR < boxAR) {
-    visH = Math.round(vw / boxAR);
-    visY = Math.round((vh - visH) / 2);
-  }
-
-  // Crop to centered receipt reticle (inset: 7% 16%) when receipt guide is active
-  const rx = cropReceipt ? visX + Math.round(visW * 0.14) : visX;
-  const ry = cropReceipt ? visY + Math.round(visH * 0.06) : visY;
-  const rw = cropReceipt ? Math.round(visW * 0.72) : visW;
-  const rh = cropReceipt ? Math.round(visH * 0.88) : visH;
-
-  // Upscale 720p webcam crops to >= 1200px height for sharper Tesseract OCR
-  const minH = 1200;
-  const upScale = rh < minH ? minH / rh : 1;
-  const outW = Math.round(rw * upScale);
-  const outH = Math.round(rh * upScale);
-
-  const highResCanvas = document.createElement('canvas');
-  highResCanvas.width = outW;
-  highResCanvas.height = outH;
-  const hiCtx = highResCanvas.getContext('2d');
-  if (hiCtx) {
-    hiCtx.imageSmoothingEnabled = true;
-    hiCtx.imageSmoothingQuality = 'high';
-    hiCtx.drawImage(video, rx, ry, rw, rh, 0, 0, outW, outH);
-  }
-
-  // Crisp square thumbnail for Mr. Winks' brass pan
-  const side = Math.min(rw, rh);
-  const sx = rx + (rw - side) / 2;
-  const sy = ry + (rh - side) / 2;
-  const thumbCanvas = document.createElement('canvas');
-  thumbCanvas.width = 240;
-  thumbCanvas.height = 240;
-  const tCtx = thumbCanvas.getContext('2d');
-  if (!tCtx) return { thumbDataUrl: undefined, highResCanvas };
-  tCtx.drawImage(video, sx, sy, side, side, 0, 0, 240, 240);
-
-  return {
-    thumbDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.84),
-    highResCanvas,
-  };
-}
-
 function readFileFrames(file: File): Promise<{
   thumbDataUrl: string | undefined;
   highResCanvas: HTMLCanvasElement | null;
@@ -84,7 +17,7 @@ function readFileFrames(file: File): Promise<{
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1280;
+        const maxDim = 1400;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const hiW = Math.round(img.width * scale);
         const hiH = Math.round(img.height * scale);
@@ -117,19 +50,14 @@ function readFileFrames(file: File): Promise<{
 }
 
 export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const lookingUpRef = useRef(false);
 
-  const [cameraState, setCameraState] = useState<'starting' | 'ready' | 'error'>('starting');
-  const [errorText, setErrorText] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
-    'Center your receipt in the frame, then tap Snap & Read Picture.',
+    'Upload a clear receipt or product photo to read store, item & price.',
   );
 
-  // Quick confirm state after capture
+  // Quick confirm state after upload
   const [capturedParts, setCapturedParts] = useState<string[]>([]);
   const [draftName, setDraftName] = useState<string>('');
   const [draftBrand, setDraftBrand] = useState<string>('');
@@ -143,26 +71,21 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
   const capturedPhoto = capturedParts[0];
 
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
+  useEffect(() => {
+    warmOcrWorker();
   }, []);
 
   const runPictureAnalysis = useCallback(
     async (highResCanvas: HTMLCanvasElement | null, fallbackName: string, partNum: number) => {
       if (!highResCanvas) return;
       setIsAnalyzing(true);
-      setStatusMessage(`Reading Part ${partNum} in background…`);
+      setStatusMessage(`Reading Part ${partNum}…`);
       const info = await analyzeProductPicture(highResCanvas);
       setIsAnalyzing(false);
 
       if (info.source === 'vision' || info.source === 'ocr') {
         setDraftBarcode((prev) =>
-          prev === 'PHOTO SNAP' || prev === 'PHOTO' || !prev
+          prev === 'PHOTO' || !prev
             ? info.source === 'vision'
               ? 'VISION AI'
               : 'OCR SCAN'
@@ -184,107 +107,23 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         }
         if (info.tier) setDraftTier(info.tier);
         setStatusMessage(
-          info.source === 'vision'
-            ? `✨ Vision AI read Part ${partNum}! Review details below.`
-            : `Part ${partNum} read! Add another part (e.g. bottom total) or continue.`,
+          `Part ${partNum} read! Add another photo (e.g. bottom total) or continue.`,
         );
       } else {
         setStatusMessage(
-          info.rawSnippet
-            ? `Vision AI note: ${info.rawSnippet} — edit details below or tap + Scan Next Part.`
-            : `Part ${partNum} saved! Scan another part or edit details below.`,
+          `Photo ${partNum} added! Review or edit details below, then continue.`,
         );
       }
     },
     [],
   );
 
-  // Pre-warm OCR worker & start 1080p camera for receipt capture
-  useEffect(() => {
-    if (capturedReady) return;
-    warmOcrWorker();
-    lookingUpRef.current = false;
-    let active = true;
-
-    const start = async () => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraState('error');
-        setErrorText('Camera API unavailable in this browser. Upload a photo instead!');
-        return;
-      }
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          },
-          audio: false,
-        });
-        if (!active) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-
-        const video = videoRef.current;
-        if (!video) return;
-        video.srcObject = stream;
-        await video.play();
-        if (!active) return;
-        setCameraState('ready');
-      } catch {
-        if (!active) return;
-        setCameraState('error');
-        setErrorText(
-          'Camera permission blocked or no webcam found. Upload a photo or pick a sample item.',
-        );
-      }
-    };
-
-    void start();
-    return () => {
-      active = false;
-      stopCamera();
-    };
-  }, [capturedReady, stopCamera]);
-
-  const captureCurrentPhoto = useCallback(
-    (sourceLabel: string) => {
-      const video = videoRef.current;
-      if (!video || video.readyState < 2 || lookingUpRef.current) return;
-      lookingUpRef.current = true;
-      soundEngine.playScanBeep();
-      const { thumbDataUrl, highResCanvas } = captureFrames(video, true);
-      stopCamera();
-
-      const nextPartNum = capturedParts.length + 1;
-      if (thumbDataUrl) {
-        setCapturedParts((prev) => [...prev, thumbDataUrl]);
-      }
-      if (nextPartNum === 1) {
-        setDraftName('My Home Item');
-        setDraftBrand('Scanned at Home');
-        setDraftSize(sourceLabel);
-        setDraftBarcode('PHOTO SNAP');
-        setDraftTier('moderate');
-      } else {
-        setDraftSize(`${nextPartNum}-part scan`);
-      }
-      setCapturedReady(true);
-
-      void runPictureAnalysis(highResCanvas, 'My Home Item', nextPartNum);
-    },
-    [stopCamera, runPictureAnalysis, capturedParts.length],
-  );
-
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     soundEngine.playScanBeep();
     const { thumbDataUrl, highResCanvas } = await readFileFrames(file);
-    stopCamera();
 
     const fallback = file.name.replace(/\.[^.]+$/, '').slice(0, 26) || 'My Home Item';
     const nextPartNum = capturedParts.length + 1;
@@ -308,13 +147,12 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     soundEngine.playWoodTap();
-    stopCamera();
     onScanned(
       createCustomScannedProduct({
         name: draftName || 'My Home Item',
         brand: draftBrand || 'Scanned at Home',
         sizeLabel: draftSize || 'Real scan',
-        barcode: draftBarcode || 'LIVE SCAN',
+        barcode: draftBarcode || 'PHOTO',
         tier: draftTier,
         photoDataUrl: capturedPhoto,
         storeName: draftStore,
@@ -325,89 +163,53 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   };
 
   return (
-    <section className="camera-screen" aria-label="Receipt Scanner">
+    <section className="camera-screen" aria-label="Receipt Photo Upload">
       <div className="camera-top-bar">
         <button
           type="button"
           className="inspector-mini-btn"
           onClick={() => {
             soundEngine.playWoodTap();
-            stopCamera();
             onCancel();
           }}
         >
           ← Back
         </button>
-        <span className="camera-top-title">Receipt Scanner</span>
+        <span className="camera-top-title">Upload Receipt</span>
         <span style={{ width: 52 }} aria-hidden="true" />
       </div>
 
       {!capturedReady ? (
-        <>
-          <div className="camera-viewport is-receipt">
-            {cameraState === 'error' ? (
-              <div className="camera-fallback">
-                <div style={{ fontSize: 30, marginBottom: 6 }} aria-hidden="true">
-                  📷
-                </div>
-                <p style={{ margin: '0 0 12px', fontSize: 12.5, lineHeight: 1.4 }}>{errorText}</p>
-                <button
-                  type="button"
-                  className="myner-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  Choose / Take Photo
-                </button>
-              </div>
-            ) : (
-              <>
-                <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
-                <div
-                  className={`camera-reticle is-receipt ${isAnalyzing ? 'is-locking' : ''}`}
-                  aria-hidden="true"
-                >
-                  <div className="camera-center-line" />
-                  <div className="camera-guide-pill">Center receipt inside frame</div>
-                  <div className="camera-laser" />
-                </div>
-                {(cameraState === 'starting' || isAnalyzing) && (
-                  <div className="camera-loading-overlay">
-                    {isAnalyzing ? 'Analyzing product…' : 'Opening camera…'}
-                  </div>
-                )}
-              </>
-            )}
+        <div className="camera-confirm-card" style={{ alignItems: 'center', textAlign: 'center', padding: '24px 16px' }}>
+          <div style={{ fontSize: 42, lineHeight: 1 }} aria-hidden="true">
+            🧾
           </div>
-
-          <div className="camera-status-bar" role="status" aria-live="polite">
-            {statusMessage}
+          <div style={{ fontFamily: 'var(--font-display)', fontSize: 16, color: 'var(--ink)' }}>
+            Upload a Receipt or Product Photo
           </div>
-
-          <div className="camera-controls">
-            <button
-              type="button"
-              className="myner-btn"
-              disabled={cameraState !== 'ready' || isAnalyzing}
-              onClick={() => captureCurrentPhoto('Live photo')}
-            >
-              📸 Snap & Read Picture
-            </button>
-            <button
-              type="button"
-              className="myner-btn is-secondary"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              Upload Photo Instead
-            </button>
-          </div>
-        </>
+          <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.45, color: 'var(--oak-dark)' }}>
+            Choose a photo from your device (or take one on mobile). We’ll read the store, item, and
+            prices automatically.
+          </p>
+          <button
+            type="button"
+            className="myner-btn"
+            style={{ width: '100%', marginTop: 4 }}
+            onClick={() => {
+              soundEngine.playWoodTap();
+              fileInputRef.current?.click();
+            }}
+          >
+            📸 Choose Receipt Photo
+          </button>
+        </div>
       ) : (
         <form className="camera-confirm-card" onSubmit={handleConfirm}>
           <div className="camera-preview-row">
             {capturedPhoto && (
               <img
                 src={capturedPhoto}
-                alt="Captured home product"
+                alt="Uploaded receipt"
                 className="camera-preview-thumb"
               />
             )}
@@ -427,7 +229,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
                 <img
                   key={`${idx}-${src.slice(-12)}`}
                   src={src}
-                  alt={`Scan part ${idx + 1}`}
+                  alt={`Receipt part ${idx + 1}`}
                   style={{
                     width: 34,
                     height: 34,
@@ -442,12 +244,10 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
                 className="inspector-mini-btn"
                 onClick={() => {
                   soundEngine.playWoodTap();
-                  lookingUpRef.current = false;
-                  setStatusMessage(`Ready for Part ${capturedParts.length + 1} (e.g. price or bottom total)…`);
-                  setCapturedReady(false);
+                  fileInputRef.current?.click();
                 }}
               >
-                + Scan Next Part
+                + Add Next Part
               </button>
             </div>
           )}
@@ -510,7 +310,6 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         ref={fileInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         style={{ display: 'none' }}
         onChange={handleUploadPhoto}
       />
