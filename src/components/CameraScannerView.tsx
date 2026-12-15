@@ -379,7 +379,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     let baselineLuma: Float32Array | null = null;
     let prevLuma: Float32Array | null = null;
     let steadyTicks = 0;
-    const REQUIRED_TICKS = 8; // ~1.4s steady hold
+    const REQUIRED_TICKS = receiptGuide ? 10 : 8; // ~1.8s steady hold for crisp receipt focus
 
     const timer = window.setInterval(() => {
       const video = videoRef.current;
@@ -422,7 +422,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       prevLuma = luma;
 
       const hasDetail = edgeEnergy >= 6.0;
-      const isSteady = frameDiff < 8.5;
+      const isSteady = frameDiff < (receiptGuide ? 5.5 : 8.5);
       const itemPresent = baselineDiff >= 5.0 || edgeEnergy >= 11.0;
 
       if (hasDetail && isSteady && itemPresent) {
@@ -441,7 +441,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     }, 180);
 
     return () => window.clearInterval(timer);
-  }, [cameraState, capturedReady, autoScan, captureCurrentPhoto]);
+  }, [cameraState, capturedReady, autoScan, captureCurrentPhoto, receiptGuide]);
 
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
