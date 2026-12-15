@@ -1,5 +1,7 @@
+import { BrowserMultiFormatReader } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import type { WeightTier } from '../engine/catalog';
-import { inferTierFromQuantity } from './barcodeLookup';
+import { inferTierFromQuantity, lookupBarcodeOpenFoodFacts } from './barcodeLookup';
 import { scanReceiptWithVision } from './visionReceipt';
 
 export interface ExtractedPhotoInfo {
@@ -86,6 +88,31 @@ function createFastOcrCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement
 
   ctx.putImageData(img, 0, 0);
   return out;
+}
+
+async function tryDecodeBarcodeFromCanvas(canvas: HTMLCanvasElement): Promise<string | null> {
+  const hints = new Map();
+  hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+    BarcodeFormat.EAN_13,
+    BarcodeFormat.EAN_8,
+    BarcodeFormat.UPC_A,
+    BarcodeFormat.UPC_E,
+    BarcodeFormat.CODE_128,
+    BarcodeFormat.CODE_39,
+  ]);
+  hints.set(DecodeHintType.TRY_HARDER, true);
+
+  const reader = new BrowserMultiFormatReader(hints);
+  for (const candidate of [canvas, createFastOcrCanvas(canvas)]) {
+    try {
+      const res = reader.decodeFromCanvas(candidate);
+      const text = res?.getText()?.trim();
+      if (text) return text;
+    } catch {
+      // Try next pass
+    }
+  }
+  return null;
 }
 
 export function parseOcrProductText(rawText: string): {
@@ -278,6 +305,29 @@ export function parseOcrProductText(rawText: string): {
 export async function analyzeProductPicture(
   highResCanvas: HTMLCanvasElement,
 ): Promise<ExtractedPhotoInfo> {
+  const barcode = await tryDecodeBarcodeFromCanvas(highResCanvas);
+  if (barcode) {
+    const match = await lookupBarcodeOpenFoodFacts(barcode);
+    if (match) {
+      return {
+        barcode,
+        name: match.name,
+        brand: match.brand,
+        sizeLabel: match.sizeLabel,
+        tier: match.tier,
+        source: 'barcode-off',
+      };
+    }
+    return {
+      barcode,
+      name: `Product #${barcode.slice(-5)}`,
+      brand: 'Barcode Verified',
+      sizeLabel: `Code ${barcode}`,
+      tier: 'moderate',
+      source: 'barcode-raw',
+    };
+  }
+
   // Prefer Vision AI (Gemini Flash-Lite) when configured, falling back to local Tesseract OCR
   const visionInfo = await scanReceiptWithVision(highResCanvas);
   if (visionInfo && visionInfo.source === 'vision') {
