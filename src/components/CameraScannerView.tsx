@@ -128,12 +128,12 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
   const [cameraState, setCameraState] = useState<'starting' | 'ready' | 'error'>('starting');
   const [errorText, setErrorText] = useState<string>('');
-  const [autoScan, setAutoScan] = useState<boolean>(true);
+  const [autoScan, setAutoScan] = useState<boolean>(false);
   const [receiptGuide, setReceiptGuide] = useState<boolean>(true);
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
-    'Hold barcode, product, or receipt steady in frame — auto-scans in 1.4s!',
+    'Center receipt or product in frame, then tap Snap & Read Picture (barcodes auto-detect!).',
   );
 
   // Quick confirm state after capture
@@ -421,9 +421,9 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       baselineDiff /= luma.length;
       prevLuma = luma;
 
-      const hasDetail = edgeEnergy >= 6.0;
+      const hasDetail = edgeEnergy >= (receiptGuide ? 14.0 : 8.0);
       const isSteady = frameDiff < (receiptGuide ? 5.5 : 8.5);
-      const itemPresent = baselineDiff >= 5.0 || edgeEnergy >= 11.0;
+      const itemPresent = baselineDiff >= 12.0 || edgeEnergy >= 16.0;
 
       if (hasDetail && isSteady && itemPresent) {
         steadyTicks++;

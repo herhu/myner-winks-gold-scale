@@ -299,9 +299,14 @@ export async function analyzeProductPicture(
     const fastCanvas = createFastOcrCanvas(highResCanvas);
     const result = await worker.recognize(fastCanvas);
     const rawText = result?.data?.text ?? '';
+    const confidence = result?.data?.confidence ?? 0;
     const parsed = parseOcrProductText(rawText);
 
-    if (parsed.name || parsed.totalPrice || parsed.storeName) {
+    const hasMeaningfulContent =
+      Boolean(parsed.totalPrice || parsed.unitPrice) ||
+      (confidence >= 35 && Boolean(parsed.name && parsed.name.length >= 4));
+
+    if (hasMeaningfulContent && (parsed.name || parsed.totalPrice || parsed.storeName)) {
       return {
         name: parsed.name,
         brand: parsed.storeName ?? 'Label / Receipt OCR',
