@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { createCustomScannedProduct, type HomeProduct, type WeightTier } from '../engine/catalog';
 import { lookupBarcodeOpenFoodFacts } from '../services/barcodeLookup';
-import { analyzeProductPicture, warmOcrWorker } from '../services/imageExtractor';
+import { analyzeProductPicture } from '../services/imageExtractor';
 
 interface CameraScannerViewProps {
   onScanned: (product: HomeProduct) => void;
@@ -97,7 +97,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
-    'Point at a product barcode (auto-detects!) or tap Snap & Read Picture.',
+    'Point at a product barcode (auto-detects!) or tap Take Product Photo.',
   );
 
   // Quick confirm state after capture
@@ -132,10 +132,9 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   }, []);
 
   const runPictureAnalysis = useCallback(
-    async (highResCanvas: HTMLCanvasElement | null, fallbackName: string, partNum: number) => {
+    async (highResCanvas: HTMLCanvasElement | null, partNum: number) => {
       if (!highResCanvas) return;
       setIsAnalyzing(true);
-      setStatusMessage(`Reading Part ${partNum} in background…`);
       const info = await analyzeProductPicture(highResCanvas);
       setIsAnalyzing(false);
 
@@ -145,45 +144,24 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         if (info.brand) setDraftBrand(info.brand);
         if (info.sizeLabel) setDraftSize(info.sizeLabel);
         if (info.tier) setDraftTier(info.tier);
-        setStatusMessage(`Part ${partNum}: Matched "${info.name}" (${info.brand})!`);
+        setStatusMessage(`Matched "${info.name}" (${info.brand}) from Open Food Facts!`);
       } else if (info.source === 'barcode-raw') {
         setDraftBarcode(info.barcode ?? 'BARCODE');
-        setDraftName((prev) =>
-          prev === 'My Home Item' || prev === fallbackName || !prev
-            ? info.name ?? fallbackName
-            : prev,
-        );
-        if (info.brand) setDraftBrand(info.brand);
-        setStatusMessage(`Part ${partNum}: Decoded barcode ${info.barcode}!`);
-      } else if (info.source === 'vision' || info.source === 'ocr') {
-        setDraftBarcode((prev) =>
-          prev === 'PHOTO SNAP' || prev === 'PHOTO' || !prev
-            ? info.source === 'vision'
-              ? 'VISION AI'
-              : 'OCR SCAN'
-            : prev,
-        );
-        if (info.name) {
-          setDraftName((prev) =>
-            prev === 'My Home Item' || prev === fallbackName || !prev ? info.name! : prev,
-          );
-        }
-        if (info.storeName) {
-          setDraftStore((prev) => prev || info.storeName!);
-        }
-        if (info.unitPrice) {
-          setDraftUnitPrice((prev) => prev || info.unitPrice!);
-        }
-        if (info.totalPrice) {
-          setDraftTotalPrice((prev) => prev || info.totalPrice!);
-        }
+        setDraftName((prev) => prev || info.name || '');
+        if (info.brand) setDraftBrand((prev) => prev || info.brand!);
+        setStatusMessage(`Decoded barcode ${info.barcode}! Add or edit details below.`);
+      } else if (info.source === 'vision') {
+        setDraftBarcode('VISION AI');
+        if (info.name) setDraftName((prev) => prev || info.name!);
+        if (info.brand) setDraftBrand((prev) => prev || info.brand!);
+        if (info.storeName) setDraftStore((prev) => prev || info.storeName!);
+        if (info.unitPrice) setDraftUnitPrice((prev) => prev || info.unitPrice!);
+        if (info.totalPrice) setDraftTotalPrice((prev) => prev || info.totalPrice!);
         if (info.tier) setDraftTier(info.tier);
-        setStatusMessage(
-          `Part ${partNum} read! Add another part (e.g. label or barcode) or continue.`,
-        );
+        setStatusMessage(`Part ${partNum} read! Review or edit details below.`);
       } else {
         setStatusMessage(
-          `Part ${partNum} saved! Scan another part or edit details below.`,
+          `Photo ${partNum} saved! Type the product name & brand/description below.`,
         );
       }
     },
@@ -228,10 +206,9 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     [stopCamera],
   );
 
-  // Pre-warm OCR worker & start 1080p camera + live EAN/UPC barcode decoder
+  // Start 1080p camera + live EAN/UPC barcode decoder
   useEffect(() => {
     if (capturedReady) return;
-    warmOcrWorker();
     lookingUpRef.current = false;
     let active = true;
 
@@ -321,10 +298,10 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         setCapturedParts((prev) => [...prev, thumbDataUrl]);
       }
       if (nextPartNum === 1) {
-        setDraftName('My Home Item');
-        setDraftBrand('Scanned at Home');
+        setDraftName('');
+        setDraftBrand('');
         setDraftSize(sourceLabel);
-        setDraftBarcode('PHOTO SNAP');
+        setDraftBarcode('PHOTO');
         setDraftTier('moderate');
       } else {
         setDraftSize(`${nextPartNum}-part scan`);
@@ -332,7 +309,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       setHoldProgress(100);
       setCapturedReady(true);
 
-      void runPictureAnalysis(highResCanvas, 'My Home Item', nextPartNum);
+      void runPictureAnalysis(highResCanvas, nextPartNum);
     },
     [stopCamera, runPictureAnalysis, capturedParts.length],
   );
@@ -424,14 +401,13 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     const { thumbDataUrl, highResCanvas } = await readFileFrames(file);
     stopCamera();
 
-    const fallback = file.name.replace(/\.[^.]+$/, '').slice(0, 26) || 'My Home Item';
     const nextPartNum = capturedParts.length + 1;
     if (thumbDataUrl) {
       setCapturedParts((prev) => [...prev, thumbDataUrl]);
     }
     if (nextPartNum === 1) {
-      setDraftName(fallback);
-      setDraftBrand('Uploaded Photo');
+      setDraftName('');
+      setDraftBrand('');
       setDraftSize('Real item');
       setDraftBarcode('PHOTO');
       setDraftTier('moderate');
@@ -440,7 +416,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     }
     setCapturedReady(true);
 
-    void runPictureAnalysis(highResCanvas, fallback, nextPartNum);
+    void runPictureAnalysis(highResCanvas, nextPartNum);
   };
 
   const handleConfirm = (e: React.FormEvent) => {
@@ -548,7 +524,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
               disabled={cameraState !== 'ready' || isAnalyzing}
               onClick={() => captureCurrentPhoto('Live photo')}
             >
-              📸 Snap & Read Picture
+              📸 Take Product Photo
             </button>
             <button
               type="button"
