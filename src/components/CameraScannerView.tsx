@@ -5,6 +5,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { createCustomScannedProduct, type HomeProduct, type WeightTier } from '../engine/catalog';
 import { lookupBarcodeOpenFoodFacts } from '../services/barcodeLookup';
 import { analyzeProductPicture, warmOcrWorker } from '../services/imageExtractor';
+import { getSavedGeminiKey, setSavedGeminiKey } from '../services/visionReceipt';
 
 interface CameraScannerViewProps {
   onScanned: (product: HomeProduct) => void;
@@ -130,6 +131,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   const [errorText, setErrorText] = useState<string>('');
   const [autoScan, setAutoScan] = useState<boolean>(false);
   const [receiptGuide, setReceiptGuide] = useState<boolean>(true);
+  const [hasVisionKey, setHasVisionKey] = useState<boolean>(() => Boolean(getSavedGeminiKey()));
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>(
@@ -187,8 +189,10 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         setDraftName((prev) => (prev === 'My Home Item' || !prev ? info.name ?? fallbackName : prev));
         if (info.brand) setDraftBrand(info.brand);
         setStatusMessage(`Part ${partNum}: Decoded barcode ${info.barcode}!`);
-      } else if (info.source === 'ocr') {
-        setDraftBarcode((prev) => (prev === 'PHOTO SNAP' || !prev ? 'OCR SCAN' : prev));
+      } else if (info.source === 'vision' || info.source === 'ocr') {
+        setDraftBarcode((prev) =>
+          prev === 'PHOTO SNAP' || !prev ? (info.source === 'vision' ? 'VISION AI' : 'OCR SCAN') : prev,
+        );
         if (info.name) {
           setDraftName((prev) => (prev === 'My Home Item' || !prev ? info.name! : prev));
         }
@@ -203,7 +207,9 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
         }
         if (info.tier) setDraftTier(info.tier);
         setStatusMessage(
-          `Part ${partNum} read! Add another part (e.g. bottom total) or continue.`,
+          info.source === 'vision'
+            ? `✨ Vision AI read Part ${partNum}! Review details below.`
+            : `Part ${partNum} read! Add another part (e.g. bottom total) or continue.`,
         );
       } else {
         setStatusMessage(
@@ -503,7 +509,30 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
           ← Back
         </button>
         <span className="camera-top-title">Live Scanner</span>
-        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="camera-mode-pill"
+            style={{
+              background: hasVisionKey ? 'var(--gold-bright)' : undefined,
+              color: hasVisionKey ? 'var(--ink)' : undefined,
+            }}
+            onClick={() => {
+              soundEngine.playWoodTap();
+              const current = getSavedGeminiKey();
+              const next = window.prompt(
+                'Paste your Gemini API key for Vision AI receipt scanning (stored only in your browser localStorage, leave empty to clear):',
+                current,
+              );
+              if (next !== null) {
+                setSavedGeminiKey(next);
+                setHasVisionKey(Boolean(getSavedGeminiKey()));
+              }
+            }}
+            title={hasVisionKey ? 'Gemini Vision AI active (click to change key)' : 'Add Gemini API key for AI Vision receipt scanning'}
+          >
+            {hasVisionKey ? '🧠 AI Vision ON' : '🔑 AI Key'}
+          </button>
           <button
             type="button"
             className="camera-mode-pill"

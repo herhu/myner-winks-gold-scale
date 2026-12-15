@@ -2,6 +2,7 @@ import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import type { WeightTier } from '../engine/catalog';
 import { inferTierFromQuantity, lookupBarcodeOpenFoodFacts } from './barcodeLookup';
+import { scanReceiptWithVision } from './visionReceipt';
 
 export interface ExtractedPhotoInfo {
   barcode?: string;
@@ -12,7 +13,7 @@ export interface ExtractedPhotoInfo {
   storeName?: string;
   unitPrice?: string;
   totalPrice?: string;
-  source: 'barcode-off' | 'barcode-raw' | 'ocr' | 'none';
+  source: 'barcode-off' | 'barcode-raw' | 'vision' | 'ocr' | 'none';
   rawSnippet?: string;
 }
 
@@ -291,6 +292,12 @@ export async function analyzeProductPicture(
       tier: 'moderate',
       source: 'barcode-raw',
     };
+  }
+
+  // Prefer Vision AI (Gemini Flash-Lite) when configured, falling back to local Tesseract OCR
+  const visionInfo = await scanReceiptWithVision(highResCanvas);
+  if (visionInfo) {
+    return visionInfo;
   }
 
   try {
