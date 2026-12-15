@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { createCustomScannedProduct, type HomeProduct, type WeightTier } from '../engine/catalog';
 import { lookupBarcodeOpenFoodFacts } from '../services/barcodeLookup';
-import { analyzeProductPicture } from '../services/imageExtractor';
+import { analyzeProductPicture, warmOcrWorker } from '../services/imageExtractor';
 
 interface CameraScannerViewProps {
   onScanned: (product: HomeProduct) => void;
@@ -101,7 +101,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   );
 
   // Quick confirm state after capture
-  const [capturedPhoto, setCapturedPhoto] = useState<string | undefined>(undefined);
+  const [capturedParts, setCapturedParts] = useState<string[]>([]);
   const [draftName, setDraftName] = useState<string>('');
   const [draftBrand, setDraftBrand] = useState<string>('');
   const [draftSize, setDraftSize] = useState<string>('');
@@ -111,6 +111,8 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   const [draftTotalPrice, setDraftTotalPrice] = useState<string>('');
   const [draftTier, setDraftTier] = useState<WeightTier>('moderate');
   const [capturedReady, setCapturedReady] = useState<boolean>(false);
+
+  const capturedPhoto = capturedParts[0];
 
   const stopCamera = useCallback(() => {
     if (controlsRef.current) {
@@ -130,39 +132,46 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
   }, []);
 
   const runPictureAnalysis = useCallback(
-    async (highResCanvas: HTMLCanvasElement | null, fallbackName: string) => {
+    async (highResCanvas: HTMLCanvasElement | null, fallbackName: string, partNum: number) => {
       if (!highResCanvas) return;
       setIsAnalyzing(true);
-      setStatusMessage('Reading barcode & label text from your picture…');
+      setStatusMessage(`Reading Part ${partNum} in background…`);
       const info = await analyzeProductPicture(highResCanvas);
       setIsAnalyzing(false);
 
       if (info.source === 'barcode-off') {
         setDraftBarcode(info.barcode ?? 'BARCODE');
-        setDraftName(info.name ?? fallbackName);
-        setDraftBrand(info.brand ?? 'Scanned Item');
-        setDraftSize(info.sizeLabel ?? 'Verified SKU');
-        setDraftTier(info.tier ?? 'moderate');
-        setStatusMessage(`Matched "${info.name}" (${info.brand}) from your photo!`);
+        if (info.name) setDraftName(info.name);
+        if (info.brand) setDraftBrand(info.brand);
+        if (info.sizeLabel) setDraftSize(info.sizeLabel);
+        if (info.tier) setDraftTier(info.tier);
+        setStatusMessage(`Part ${partNum}: Matched "${info.name}" (${info.brand})!`);
       } else if (info.source === 'barcode-raw') {
         setDraftBarcode(info.barcode ?? 'BARCODE');
-        setDraftName(info.name ?? fallbackName);
-        setDraftBrand(info.brand ?? 'Barcode Verified');
-        setDraftSize(info.sizeLabel ?? 'Barcode');
-        setStatusMessage(`Decoded barcode ${info.barcode} from your photo!`);
-      } else if (info.source === 'ocr' && info.name) {
-        setDraftBarcode('OCR SCAN');
-        setDraftName(info.name);
-        setDraftBrand(info.brand ?? 'Label / Receipt OCR');
-        setDraftSize(info.sizeLabel ?? 'Scanned photo');
-        setDraftTier(info.tier ?? 'moderate');
-        if (info.storeName) setDraftStore(info.storeName);
-        if (info.unitPrice) setDraftUnitPrice(info.unitPrice);
-        if (info.totalPrice) setDraftTotalPrice(info.totalPrice);
-        setStatusMessage(`Read "${info.name}" from your picture! Edit any field below.`);
+        setDraftName((prev) => (prev === 'My Home Item' || !prev ? info.name ?? fallbackName : prev));
+        if (info.brand) setDraftBrand(info.brand);
+        setStatusMessage(`Part ${partNum}: Decoded barcode ${info.barcode}!`);
+      } else if (info.source === 'ocr') {
+        setDraftBarcode((prev) => (prev === 'PHOTO SNAP' || !prev ? 'OCR SCAN' : prev));
+        if (info.name) {
+          setDraftName((prev) => (prev === 'My Home Item' || !prev ? info.name! : prev));
+        }
+        if (info.storeName) {
+          setDraftStore((prev) => prev || info.storeName!);
+        }
+        if (info.unitPrice) {
+          setDraftUnitPrice((prev) => prev || info.unitPrice!);
+        }
+        if (info.totalPrice) {
+          setDraftTotalPrice((prev) => prev || info.totalPrice!);
+        }
+        if (info.tier) setDraftTier(info.tier);
+        setStatusMessage(
+          `Part ${partNum} read! Add another part (e.g. bottom total) or continue.`,
+        );
       } else {
         setStatusMessage(
-          'Photo captured! Could not read clear text — type the product name or continue.',
+          `Part ${partNum} saved! Scan another part or edit details below.`,
         );
       }
     },
@@ -178,7 +187,7 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
 
       const video = videoRef.current;
       const { thumbDataUrl } = video ? captureFrames(video) : { thumbDataUrl: undefined };
-      setCapturedPhoto(thumbDataUrl);
+      if (thumbDataUrl) setCapturedParts((prev) => [...prev, thumbDataUrl]);
       setDraftBarcode(rawCode);
       setStatusMessage(`Barcode ${rawCode} decoded! Looking up product details…`);
 
@@ -207,9 +216,11 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     [stopCamera],
   );
 
-  // Start high-res camera + universal cross-browser ZXing live barcode decoder
+  // Pre-warm OCR worker & start high-res camera + ZXing live barcode decoder
   useEffect(() => {
     if (capturedReady) return;
+    warmOcrWorker();
+    lookingUpRef.current = false;
     let active = true;
 
     const start = async () => {
@@ -295,18 +306,25 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
       const { thumbDataUrl, highResCanvas } = captureFrames(video);
       stopCamera();
 
-      setCapturedPhoto(thumbDataUrl);
-      setDraftName('My Home Item');
-      setDraftBrand('Scanned at Home');
-      setDraftSize(sourceLabel);
-      setDraftBarcode('PHOTO SNAP');
-      setDraftTier('moderate');
+      const nextPartNum = capturedParts.length + 1;
+      if (thumbDataUrl) {
+        setCapturedParts((prev) => [...prev, thumbDataUrl]);
+      }
+      if (nextPartNum === 1) {
+        setDraftName('My Home Item');
+        setDraftBrand('Scanned at Home');
+        setDraftSize(sourceLabel);
+        setDraftBarcode('PHOTO SNAP');
+        setDraftTier('moderate');
+      } else {
+        setDraftSize(`${nextPartNum}-part scan`);
+      }
       setHoldProgress(100);
       setCapturedReady(true);
 
-      void runPictureAnalysis(highResCanvas, 'My Home Item');
+      void runPictureAnalysis(highResCanvas, 'My Home Item', nextPartNum);
     },
-    [stopCamera, runPictureAnalysis],
+    [stopCamera, runPictureAnalysis, capturedParts.length],
   );
 
   // Optional hands-free photo-hold mode
@@ -376,15 +394,22 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
     stopCamera();
 
     const fallback = file.name.replace(/\.[^.]+$/, '').slice(0, 26) || 'My Home Item';
-    setCapturedPhoto(thumbDataUrl);
-    setDraftName(fallback);
-    setDraftBrand('Uploaded Photo');
-    setDraftSize('Real item');
-    setDraftBarcode('PHOTO');
-    setDraftTier('moderate');
+    const nextPartNum = capturedParts.length + 1;
+    if (thumbDataUrl) {
+      setCapturedParts((prev) => [...prev, thumbDataUrl]);
+    }
+    if (nextPartNum === 1) {
+      setDraftName(fallback);
+      setDraftBrand('Uploaded Photo');
+      setDraftSize('Real item');
+      setDraftBarcode('PHOTO');
+      setDraftTier('moderate');
+    } else {
+      setDraftSize(`${nextPartNum}-part scan`);
+    }
     setCapturedReady(true);
 
-    void runPictureAnalysis(highResCanvas, fallback);
+    void runPictureAnalysis(highResCanvas, fallback, nextPartNum);
   };
 
   const handleConfirm = (e: React.FormEvent) => {
@@ -515,13 +540,44 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
             )}
             <div style={{ flex: 1 }}>
               <div className="activity-kicker" style={{ color: 'var(--oak-light)' }}>
-                {draftBarcode} · {draftTier.toUpperCase()}
+                {draftBarcode} · {capturedParts.length} {capturedParts.length === 1 ? 'PART' : 'PARTS'} · {draftTier.toUpperCase()}
               </div>
-              <div style={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.3 }}>
-                {isAnalyzing ? '⏳ Reading barcode & label text…' : statusMessage}
+              <div style={{ fontSize: 12, fontWeight: 700, lineHeight: 1.3 }}>
+                {isAnalyzing ? '⚡ Reading text in background (you can already edit/continue)…' : statusMessage}
               </div>
             </div>
           </div>
+
+          {capturedParts.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {capturedParts.map((src, idx) => (
+                <img
+                  key={`${idx}-${src.slice(-12)}`}
+                  src={src}
+                  alt={`Scan part ${idx + 1}`}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 7,
+                    border: '2px solid var(--ink)',
+                    objectFit: 'cover',
+                  }}
+                />
+              ))}
+              <button
+                type="button"
+                className="inspector-mini-btn"
+                onClick={() => {
+                  soundEngine.playWoodTap();
+                  lookingUpRef.current = false;
+                  setStatusMessage(`Ready for Part ${capturedParts.length + 1} (e.g. price or bottom total)…`);
+                  setCapturedReady(false);
+                }}
+              >
+                + Scan Next Part
+              </button>
+            </div>
+          )}
 
           <label className="camera-field">
             <span>What you bought (Product name)</span>
@@ -571,8 +627,8 @@ export function CameraScannerView({ onScanned, onCancel }: CameraScannerViewProp
             </label>
           </div>
 
-          <button type="submit" className="myner-btn" disabled={isAnalyzing}>
-            {isAnalyzing ? 'Reading label…' : 'Review with Miss Kiss →'}
+          <button type="submit" className="myner-btn">
+            Review with Miss Kiss →
           </button>
         </form>
       )}

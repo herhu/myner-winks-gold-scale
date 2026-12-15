@@ -16,23 +16,35 @@ export interface ExtractedPhotoInfo {
   rawSnippet?: string;
 }
 
+// Reuse a single pre-warmed Tesseract worker so each part scans in <1s
+let sharedWorkerPromise: Promise<import('tesseract.js').Worker> | null = null;
+
+export function warmOcrWorker(): void {
+  if (sharedWorkerPromise) return;
+  sharedWorkerPromise = import('tesseract.js').then(({ createWorker }) => createWorker('eng'));
+}
+
 /**
- * Enhances grayscale contrast on a canvas so desktop fixed-focus webcams
- * have a much better chance of decoding barcodes & package labels.
+ * Downscales to ~640px max dimension and applies crisp grayscale contrast
+ * so OCR runs ~4x faster on long receipts and labels.
  */
-function createHighContrastCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
+function createFastOcrCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
+  const maxDim = 640;
+  const scale = Math.min(1, maxDim / Math.max(sourceCanvas.width, sourceCanvas.height));
+  const w = Math.max(1, Math.round(sourceCanvas.width * scale));
+  const h = Math.max(1, Math.round(sourceCanvas.height * scale));
+
   const out = document.createElement('canvas');
-  out.width = sourceCanvas.width;
-  out.height = sourceCanvas.height;
+  out.width = w;
+  out.height = h;
   const ctx = out.getContext('2d');
   if (!ctx) return sourceCanvas;
 
-  ctx.drawImage(sourceCanvas, 0, 0);
-  const img = ctx.getImageData(0, 0, out.width, out.height);
+  ctx.drawImage(sourceCanvas, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
     const gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-    // Gentle S-curve contrast boost
     const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
     d[i] = boosted;
     d[i + 1] = boosted;
@@ -56,7 +68,7 @@ async function tryDecodeBarcodeFromCanvas(canvas: HTMLCanvasElement): Promise<st
   hints.set(DecodeHintType.TRY_HARDER, true);
 
   const reader = new BrowserMultiFormatReader(hints);
-  for (const candidate of [canvas, createHighContrastCanvas(canvas)]) {
+  for (const candidate of [canvas, createFastOcrCanvas(canvas)]) {
     try {
       const res = reader.decodeFromCanvas(candidate);
       const text = res?.getText()?.trim();
@@ -83,16 +95,13 @@ export function parseOcrProductText(rawText: string): {
 
   if (lines.length === 0) return {};
 
-  // Look for pack size anywhere in text (e.g. 500g, 1L, 750ml, 12 oz)
   const sizeMatch = rawText.match(/(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l|oz|lb)\b)/i);
   const sizeLabel = sizeMatch ? sizeMatch[1].replace(/\s+/g, '') : undefined;
   const tier = sizeLabel ? inferTierFromQuantity(sizeLabel) : undefined;
 
-  // Detect store ("where") from top receipt header lines (excluding noise like receipt/tax/date)
   const storeSkipRe = /\b(receipt|invoice|ticket|fecha|date|time|tel|vat|iva|nif|cif|total|subtotal|cash|card|visa)\b/i;
   const storeCandidate = lines.slice(0, 4).find((l) => !storeSkipRe.test(l) && !/^\d+$/.test(l));
 
-  // Detect total price (lines with TOTAL / SUMME / IMPORTE / AMOUNT + currency/decimal)
   const priceTokenRe = /(?:[€$£]\s*\d+[.,]\d{2}|\d+[.,]\d{2}\s*(?:[€$£]|EUR|USD|HUF|Ft)?)/i;
   let totalPrice: string | undefined;
   let unitPrice: string | undefined;
@@ -115,7 +124,6 @@ export function parseOcrProductText(rawText: string): {
     }
   }
 
-  // Fallback product/headline scorer if no price-paired line was found
   const scored = lines
     .map((line) => {
       const alphaCount = (line.match(/[a-zA-ZÀ-ÿ]/g) ?? []).length;
@@ -137,11 +145,6 @@ export function parseOcrProductText(rawText: string): {
   };
 }
 
-/**
- * Analyzes a snapped/uploaded high-resolution product picture:
- * 1) Tries high-contrast barcode decoding + Open Food Facts lookup
- * 2) Falls back to client-side Tesseract OCR to read the label or receipt title
- */
 export async function analyzeProductPicture(
   highResCanvas: HTMLCanvasElement,
 ): Promise<ExtractedPhotoInfo> {
@@ -169,13 +172,14 @@ export async function analyzeProductPicture(
   }
 
   try {
-    const { recognize } = await import('tesseract.js');
-    const enhanced = createHighContrastCanvas(highResCanvas);
-    const result = await recognize(enhanced, 'eng');
+    warmOcrWorker();
+    const worker = await sharedWorkerPromise!;
+    const fastCanvas = createFastOcrCanvas(highResCanvas);
+    const result = await worker.recognize(fastCanvas);
     const rawText = result?.data?.text ?? '';
     const parsed = parseOcrProductText(rawText);
 
-    if (parsed.name) {
+    if (parsed.name || parsed.totalPrice || parsed.storeName) {
       return {
         name: parsed.name,
         brand: parsed.storeName ?? 'Label / Receipt OCR',
@@ -189,7 +193,7 @@ export async function analyzeProductPicture(
       };
     }
   } catch {
-    // OCR unavailable or offline — graceful fallback
+    // Graceful fallback
   }
 
   return { source: 'none' };
